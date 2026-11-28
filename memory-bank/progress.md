@@ -1,5 +1,24 @@
 # Progress
 
+## MCP OAuth tools and agent migration
+
+- Added the standalone Streamable HTTP MCP server under `mcps/`, using MCP Auth
+  resource-server mode for OIDC discovery, bearer JWT validation, protected
+  resource metadata, and per-tool incident/inventory scopes.
+- Exposed ticket lookup/create/status transition tools and read-only inventory
+  queries. Status changes use the existing lifecycle route; inventory writes
+  fail explicitly with `READ_ONLY`. Tool invocations log client, tool, and safe
+  result/error codes.
+- Migrated the LangGraph ticket node to load and call `get_incident` through
+  `langchain-mcp-adapters`. Direct in-process Incidents Manager access was
+  removed while RAG/ticket/both routing was preserved.
+- Updated the Python runtime dependency constraints for MCP Auth and current
+  LangGraph adapters, including small Pydantic 2 compatibility changes. Focused
+  MCP and agent tests pass.
+- Remaining external validation: run MCP Playground from Codespaces using a
+  public forwarded port and a configured OIDC provider; the current local
+  Windows workspace has no Codespaces forward or provider credentials.
+
 ## DEV-55 — Async reporting task queue
 
 - Converted `POST /reporting/pipeline-runs` from synchronous ETL execution to an immediate HTTP 202 enqueue response; `GET /tasks/{task_id}` returns Celery lifecycle state and includes result/error only when terminal.

@@ -8,6 +8,7 @@ from services.agent.graph import (
     run_agent,
 )
 from services.agent.tools import (
+    AgentMCPError,
     INCIDENT_LOOKUP_TIMEOUT_SECONDS,
     TicketLookupInput,
     TicketLookupOutput,
@@ -20,6 +21,7 @@ __all__ = [
     "get_checkpoint_history",
     "get_trace",
     "run_agent",
+    "AgentMCPError",
     "INCIDENT_LOOKUP_TIMEOUT_SECONDS",
     "TicketLookupInput",
     "TicketLookupOutput",

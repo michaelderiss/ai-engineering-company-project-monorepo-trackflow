@@ -2,13 +2,38 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from unittest.mock import patch
 
-from packages.shared.incidents import IncidentCreate
-from services.api import incidents as incident_store
 from services.agent.graph import get_compiled_graph, run_agent
 from services.agent.tools import TicketLookupOutput, lookup_ticket
+
+
+def _mock_mcp_client(monkeypatch, result, delay=0, discovery_delay=0):
+    captured = {}
+
+    class FakeTool:
+        name = "get_incident"
+
+        async def ainvoke(self, arguments):
+            captured["arguments"] = arguments
+            if delay:
+                await asyncio.sleep(delay)
+            return result
+
+    class FakeClient:
+        def __init__(self, connections, *, handle_tool_errors):
+            captured["connections"] = connections
+            captured["handle_tool_errors"] = handle_tool_errors
+
+        async def get_tools(self):
+            if discovery_delay:
+                await asyncio.sleep(discovery_delay)
+            return [FakeTool()]
+
+    monkeypatch.setattr("services.agent.tools.MultiServerMCPClient", FakeClient)
+    return captured
 
 
 @patch("services.agent.graph.generate_answer")
@@ -122,7 +147,7 @@ def test_ticket_question_routes_to_ticket_tool_only(
     assert [entry["node"] for entry in result["trace"]["nodes"]] == [
         "receive",
         "classify",
-        "ticket_lookup",
+        "mcp_ticket_lookup",
         "ticket_answer",
     ]
     assert "in_progress" in result["answer"]
@@ -175,29 +200,41 @@ def test_bare_numeric_ticket_id_routes_to_tool(mock_retrieve, mock_lookup):
     assert result["trace"]["nodes"][-1]["node"] == "ticket_answer"
 
 
-def test_bare_numeric_id_reads_real_incident_repository(tmp_path, monkeypatch):
-    monkeypatch.setattr(incident_store, "DB_PATH", tmp_path / "incidents.sqlite3")
-    record = incident_store.create_incident(
-        IncidentCreate(
-            title="Parcel delayed",
-            description="Carrier has not scanned the parcel.",
-            category="carrier_issue",
-            status="in_progress",
-            origin="customer",
-            branch="la_office",
-        )
+def test_agent_ticket_lookup_uses_authenticated_mcp_client(monkeypatch):
+    monkeypatch.setenv("MCP_SERVER_URL", "https://mcp.trackflow.test/mcp")
+    monkeypatch.setenv("MCP_AGENT_ACCESS_TOKEN", "test-token")
+    captured = _mock_mcp_client(
+        monkeypatch,
+        {
+            "found": True,
+            "id": 482,
+            "title": "Parcel delayed",
+            "category": "carrier_issue",
+            "status": "in_progress",
+            "origin": "customer",
+            "branch": "la_office",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-01T00:00:00Z",
+        },
     )
 
-    result = run_agent(f"What's the status of {record['id']}?")
+    result = run_agent("What's the status of 482?")
 
     assert "in_progress" in result["answer"]
     assert [entry["node"] for entry in result["trace"]["nodes"]] == [
         "receive",
         "classify",
-        "ticket_lookup",
+        "mcp_ticket_lookup",
         "ticket_answer",
     ]
-    assert result["trace"]["checkpoints"][-1]["ticket"]["ticket_id"] == record["id"]
+    assert result["trace"]["checkpoints"][-1]["ticket"]["ticket_id"] == 482
+    assert captured["connections"]["trackflow"]["transport"] == "streamable_http"
+    assert captured["connections"]["trackflow"]["url"] == "https://mcp.trackflow.test/mcp"
+    assert captured["connections"]["trackflow"]["headers"] == {
+        "Authorization": "Bearer test-token"
+    }
+    assert captured["arguments"] == {"incident_id": 482}
+    assert captured["handle_tool_errors"] is False
 
 
 @patch("services.agent.graph.lookup_ticket")
@@ -234,21 +271,22 @@ def test_ticket_not_found_has_honest_fallback(mock_retrieve, mock_lookup):
     assert result["trace"]["nodes"][-1]["node"] == "ticket_answer"
 
 
-@patch("services.agent.tools.incident_store.get_incident")
-def test_ticket_tool_returns_not_found_contract(mock_get_incident):
-    mock_get_incident.return_value = None
-
+def test_ticket_tool_returns_not_found_contract(monkeypatch):
+    monkeypatch.setenv("MCP_AGENT_ACCESS_TOKEN", "test-token")
+    _mock_mcp_client(
+        monkeypatch,
+        {"found": False, "id": 999, "error_code": "NOT_FOUND"},
+    )
     output = lookup_ticket(999)
 
-    mock_get_incident.assert_called_once_with(999)
     assert output.found is False
     assert output.fallback == "not_found"
 
 
-@patch("services.agent.tools.incident_store.get_incident")
-def test_ticket_tool_times_out_with_numeric_fallback(mock_get_incident, monkeypatch):
+def test_ticket_tool_times_out_with_numeric_fallback(monkeypatch):
+    monkeypatch.setenv("MCP_AGENT_ACCESS_TOKEN", "test-token")
     monkeypatch.setattr("services.agent.tools.INCIDENT_LOOKUP_TIMEOUT_SECONDS", 0.02)
-    mock_get_incident.side_effect = lambda ticket_id: time.sleep(0.1)
+    _mock_mcp_client(monkeypatch, {}, delay=0.1)
 
     started = time.monotonic()
     output = lookup_ticket(482)
@@ -257,3 +295,14 @@ def test_ticket_tool_times_out_with_numeric_fallback(mock_get_incident, monkeypa
     assert output.found is False
     assert output.fallback == "timeout"
     assert elapsed < 0.2
+
+
+def test_ticket_tool_timeout_includes_mcp_tool_discovery(monkeypatch):
+    monkeypatch.setenv("MCP_AGENT_ACCESS_TOKEN", "test-token")
+    monkeypatch.setattr("services.agent.tools.INCIDENT_LOOKUP_TIMEOUT_SECONDS", 0.02)
+    _mock_mcp_client(monkeypatch, {}, discovery_delay=0.1)
+
+    output = lookup_ticket(482)
+
+    assert output.found is False
+    assert output.fallback == "timeout"

@@ -27,22 +27,18 @@ Run the agent evals with:
 uv run pytest tests/pipelines/test_langgraph_agent.py -q
 ```
 
-### Ticket lookup tool
+### MCP-backed ticket lookup
 
-The support agent routes ticket/incident questions automatically to the typed
-read-only incident tool in `services/agent/tools.py`. The tool calls the existing
-in-process `services.api.incidents.get_incident()` repository function and returns
-only status, category, origin, branch, title, and timestamps. It does not use or
-create any parallel incident dataset.
-
-The incident lookup has an explicit 3-second timeout. Timeout, exception, and
-missing-ticket outcomes return `I couldn't confirm that ticket's status right now`
-instead of inventing live status. The incident route remains bearer-protected for
-HTTP callers; the in-process tool does not require or hardcode credentials.
+The support agent routes ticket/incident questions to `get_incident` on the
+independent OAuth-protected MCP server in `mcps/`. It connects over Streamable
+HTTP using `langchain-mcp-adapters`; the graph no longer imports or calls the
+Incidents Manager directly. The agent runtime requires `MCP_SERVER_URL` and a
+valid, audience-bound `MCP_AGENT_ACCESS_TOKEN` with the `incidents:read` scope.
 
 Ticket IDs can be explicit (`ticket 482`) or bare when the question asks for a
 status/state/lookup (`What's the status of 482?`). Other numbers in policy
-questions, such as “30-day return policy,” do not trigger ticket lookup.
+questions, such as “30-day return policy,” do not trigger ticket lookup. See
+[`mcps/README.md`](../../mcps/README.md) for OAuth setup and server operations.
 
 ## Telemetry Event Storage
 

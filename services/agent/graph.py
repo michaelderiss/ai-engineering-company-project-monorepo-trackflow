@@ -11,7 +11,7 @@ from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
 from data.pipelines.rag import generate_answer, retrieve
-from services.agent.tools import TicketLookupOutput, lookup_ticket
+from services.agent.tools import AgentMCPError, TicketLookupOutput, lookup_ticket
 
 
 class AgentState(TypedDict, total=False):
@@ -93,9 +93,12 @@ def ticket_lookup(state: AgentState) -> AgentState:
             "sources": ["ticket"],
         }
 
-    result: TicketLookupOutput = lookup_ticket(ticket_id)
+    try:
+        result: TicketLookupOutput = lookup_ticket(ticket_id)
+    except AgentMCPError as exc:
+        raise AgentExecutionError("The ticket service could not be reached.") from exc
     return {
-        "ticket": result.dict(),
+        "ticket": result.model_dump(),
         "sources": ["ticket"],
     }
 
@@ -210,7 +213,7 @@ def build_agent_graph(checkpointer: MemorySaver | None = None):
     graph = StateGraph(AgentState)
     graph.add_node("receive", receive_question)
     graph.add_node("classify", classify_route)
-    graph.add_node("ticket_lookup", ticket_lookup)
+    graph.add_node("mcp_ticket_lookup", ticket_lookup)
     graph.add_node("ticket_answer", answer_from_ticket)
     graph.add_node("retrieve", retrieve_context)
     graph.add_node("generate", generate_grounded_answer)
@@ -228,13 +231,13 @@ def build_agent_graph(checkpointer: MemorySaver | None = None):
         "classify",
         route_after_classify,
         {
-            "ticket": "ticket_lookup",
+            "ticket": "mcp_ticket_lookup",
             "retrieve": "retrieve",
-            "ticket_then_retrieve": "ticket_lookup",
+            "ticket_then_retrieve": "mcp_ticket_lookup",
         },
     )
     graph.add_conditional_edges(
-        "ticket_lookup",
+        "mcp_ticket_lookup",
         lambda state: "retrieve" if state["route"] == "both" else "end",
         {"retrieve": "retrieve", "end": "ticket_answer"},
     )
@@ -327,7 +330,7 @@ def run_agent(question: str) -> dict[str, Any]:
     finally:
         checkpoints = [
             snapshot.values
-            for snapshot in _compiled_graph.get_state_history(config)
+            for snapshot in reversed(list(_compiled_graph.get_state_history(config)))
         ]
         trace["checkpoints"] = checkpoints
         with _lock:
@@ -356,5 +359,5 @@ def get_checkpoint_history(run_id: str) -> list[dict[str, Any]]:
     config = {"configurable": {"thread_id": trace["thread_id"]}}
     return [
         dict(snapshot.values)
-        for snapshot in _compiled_graph.get_state_history(config)
+        for snapshot in reversed(list(_compiled_graph.get_state_history(config)))
     ]

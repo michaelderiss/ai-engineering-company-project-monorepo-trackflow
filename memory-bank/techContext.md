@@ -52,14 +52,39 @@
 ## LangGraph External Tools
 
 - `services/agent/tools.py` defines `TicketLookupInput` and `TicketLookupOutput`
-  Pydantic contracts. `lookup_ticket()` performs read-only in-process access to
-  `services.api.incidents.get_incident()` with a 3-second timeout.
+  Pydantic contracts. `lookup_ticket()` calls `get_incident` on the OAuth-
+  protected server in `mcps/` using `MultiServerMCPClient` over Streamable HTTP,
+  with a 3-second timeout.
+- The MCP server owns the Incidents Manager HTTP boundary and read-only
+  inventory query boundary. The agent has no direct Incidents Manager code path.
 - The incident tool is separate from RAG retrieval. Routing is inferred by the
-  question, can select RAG, the ticket tool, or both, and records `sources` and
-  node order in every trace.
+  question, can select RAG, the MCP ticket tool, or both, and records `sources`
+  and node order in every trace.
 - Bare numeric IDs are interpreted as ticket references only when the question
   contains a status/state/lookup intent; numbers in ordinary RAG policy questions
   do not alone cause ticket routing.
+
+## OAuth MCP Server
+
+- `mcps/server.py` exposes `get_incident`, `create_incident`,
+  `update_incident_status`, and `query_inventory` over Streamable HTTP at `/mcp`.
+- MCP Auth is configured as an OAuth resource server using OIDC discovery,
+  JWKS-backed bearer JWT validation, Protected Resource Metadata, resource
+  audience binding, and tool-specific `incidents:read`, `incidents:write`, or
+  `inventory:read` scope checks. No inventory write scope exists; the explicit
+  `write` operation returns `READ_ONLY`.
+- The MCP server calls existing Incidents Manager and inventory API endpoints;
+  status changes use only `PATCH /api/incidents/{id}/status`. MCP OAuth access
+  tokens are not forwarded to the existing API; incident calls use the separate
+  server-side `MCP_TRACKFLOW_API_TOKEN`.
+- MCP Auth's published PyPI release predates its resource-server API, so the
+  project pins the upstream `v0.2.0b1` commit. The MCP server requires
+  `MCP_AUTH_ISSUER` and the externally reachable `MCP_RESOURCE_URL`; the agent
+  client additionally requires an audience-bound `MCP_AGENT_ACCESS_TOKEN`.
+- Automated tests cover tool discovery, authentication rejection, scope
+  enforcement, API contract paths, and inventory write denial. External MCP
+  Playground verification through a public Codespaces port and a configured
+  OIDC provider remains an operator validation step.
 
 This repository now combines three active implementation layers:
 
