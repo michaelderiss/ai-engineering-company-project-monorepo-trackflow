@@ -5,6 +5,8 @@ from __future__ import annotations
 import time
 from unittest.mock import patch
 
+from packages.shared.incidents import IncidentCreate
+from services.api import incidents as incident_store
 from services.agent.graph import get_compiled_graph, run_agent
 from services.agent.tools import TicketLookupOutput, lookup_ticket
 
@@ -159,6 +161,65 @@ def test_policy_question_routes_to_rag_only(
 
 @patch("services.agent.graph.lookup_ticket")
 @patch("services.agent.graph.retrieve")
+def test_bare_numeric_ticket_id_routes_to_tool(mock_retrieve, mock_lookup):
+    mock_lookup.return_value = TicketLookupOutput(
+        found=True,
+        ticket_id=482,
+        status="in_progress",
+    )
+
+    result = run_agent("What's the status of 482?")
+
+    mock_lookup.assert_called_once_with(482)
+    mock_retrieve.assert_not_called()
+    assert result["trace"]["nodes"][-1]["node"] == "ticket_answer"
+
+
+def test_bare_numeric_id_reads_real_incident_repository(tmp_path, monkeypatch):
+    monkeypatch.setattr(incident_store, "DB_PATH", tmp_path / "incidents.sqlite3")
+    record = incident_store.create_incident(
+        IncidentCreate(
+            title="Parcel delayed",
+            description="Carrier has not scanned the parcel.",
+            category="carrier_issue",
+            status="in_progress",
+            origin="customer",
+            branch="la_office",
+        )
+    )
+
+    result = run_agent(f"What's the status of {record['id']}?")
+
+    assert "in_progress" in result["answer"]
+    assert [entry["node"] for entry in result["trace"]["nodes"]] == [
+        "receive",
+        "classify",
+        "ticket_lookup",
+        "ticket_answer",
+    ]
+    assert result["trace"]["checkpoints"][-1]["ticket"]["ticket_id"] == record["id"]
+
+
+@patch("services.agent.graph.lookup_ticket")
+@patch("services.agent.graph.retrieve")
+@patch("services.agent.graph.generate_answer")
+def test_numbered_policy_question_still_routes_to_rag(
+    mock_generate,
+    mock_retrieve,
+    mock_lookup,
+):
+    mock_retrieve.return_value = [{"text": "Returns are accepted for 30 days."}]
+    mock_generate.return_value = "Returns are accepted for 30 days."
+
+    result = run_agent("What is the 30-day return policy?")
+
+    mock_lookup.assert_not_called()
+    mock_retrieve.assert_called_once()
+    assert result["trace"]["nodes"][-1]["node"] == "generate"
+
+
+@patch("services.agent.graph.lookup_ticket")
+@patch("services.agent.graph.retrieve")
 def test_ticket_not_found_has_honest_fallback(mock_retrieve, mock_lookup):
     mock_lookup.return_value = TicketLookupOutput(
         found=False,
@@ -185,8 +246,9 @@ def test_ticket_tool_returns_not_found_contract(mock_get_incident):
 
 
 @patch("services.agent.tools.incident_store.get_incident")
-def test_ticket_tool_times_out_with_numeric_fallback(mock_get_incident):
-    mock_get_incident.side_effect = lambda ticket_id: time.sleep(3.2)
+def test_ticket_tool_times_out_with_numeric_fallback(mock_get_incident, monkeypatch):
+    monkeypatch.setattr("services.agent.tools.INCIDENT_LOOKUP_TIMEOUT_SECONDS", 0.02)
+    mock_get_incident.side_effect = lambda ticket_id: time.sleep(0.1)
 
     started = time.monotonic()
     output = lookup_ticket(482)
@@ -194,4 +256,4 @@ def test_ticket_tool_times_out_with_numeric_fallback(mock_get_incident):
 
     assert output.found is False
     assert output.fallback == "timeout"
-    assert elapsed < 3.5
+    assert elapsed < 0.2

@@ -39,6 +39,11 @@ tool, combined questions can use both sources, and missing or timed-out incident
 return the honest confirmation fallback. Submission traces are stored under
 `docs/rag/`.
 
+The routing regression checks include “What's the status of 482?” (ticket tool)
+and “What is the 30-day return policy?” (RAG). A repository integration test
+creates a temporary incident using the real incident store, queries it through
+the tool, and removes the isolated database after the test.
+
 ### Backend — FastAPI + pytest (project root)
 
 ```bash

@@ -57,6 +57,9 @@
 - The incident tool is separate from RAG retrieval. Routing is inferred by the
   question, can select RAG, the ticket tool, or both, and records `sources` and
   node order in every trace.
+- Bare numeric IDs are interpreted as ticket references only when the question
+  contains a status/state/lookup intent; numbers in ordinary RAG policy questions
+  do not alone cause ticket routing.
 
 This repository now combines three active implementation layers:
 

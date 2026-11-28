@@ -1,6 +1,6 @@
 {
-  "run_id": "896f77f0-f23c-4784-bd93-46c97521cad5",
-  "thread_id": "agent-896f77f0-f23c-4784-bd93-46c97521cad5",
+  "run_id": "9cedb82f-42ad-4d7b-944e-5eb77e6a2551",
+  "thread_id": "agent-9cedb82f-42ad-4d7b-944e-5eb77e6a2551",
   "status": "completed",
   "nodes": [
     {
@@ -89,5 +89,9 @@
         "rag"
       ]
     }
-  ]
+  ],
+  "evidence": {
+    "routing": "actual compiled graph execution",
+    "retrieval_and_generation": "stubbed to isolate and demonstrate routing"
+  }
 }

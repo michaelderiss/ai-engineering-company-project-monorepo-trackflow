@@ -1,4 +1,4 @@
-.....................                                                    [100%]
+........................                                                 [100%]
 ============================== warnings summary ===============================
 .venv\Lib\site-packages\starlette\formparsers.py:10
   C:\Users\micha\Downloads\ai-engineering-company-project-monorepo-trackflow\.venv\Lib\site-packages\starlette\formparsers.py:10: PendingDeprecationWarning: Please use `import python_multipart` instead.
@@ -16,10 +16,10 @@ Name                                 Stmts   Miss  Cover   Missing
 ------------------------------------------------------------------
 services\api\__init__.py                 0      0   100%
 services\api\auth.py                    85     57    33%   35, 39, 43-48, 52-55, 59-78, 82-96, 100-108, 112-128, 132-144, 148-150
-services\api\cache.py                   37     18    51%   13, 21-33, 36-37, 45-49
+services\api\cache.py                   37     16    57%   13, 21-33, 45-49
 services\api\database.py               246    204    17%   35, 39-40, 44-45, 49, 53, 57-59, 63, 67-71, 75-80, 84-95, 99-103, 107-112, 116-125, 129-135, 139-144, 148-164, 168-178, 182-190, 194-202, 206-234, 238-273, 277-279, 294-314, 318-327, 331-345, 349-353, 357-372, 376-403
 services\api\email.py                   36     24    33%   20, 29-73
-services\api\incidents.py               66     51    23%   16-42, 46-61, 65-70, 74-76, 80-90, 94-100
+services\api\incidents.py               66     26    61%   50, 58, 65-70, 80-90, 94-100
 services\api\inventory_database.py      77     48    38%   27-29, 36, 128-129, 133-139, 143-208, 212-213, 217-229, 233-247
 services\api\inventory_models.py        37      1    97%   10
 services\api\inventory_schemas.py       85      7    92%   61-69
@@ -39,5 +39,5 @@ services\api\seed.py                    13     13     0%   1-19
 services\api\telemetry.py              193    131    32%   78-119, 137-143, 147, 151-154, 158, 175-208, 213-228, 233-271, 275-283, 292-307, 318-327
 services\api\telemetry_database.py      22     22     0%   3-35
 ------------------------------------------------------------------
-TOTAL                                 1695    898    47%
-21 passed, 2 warnings in 5.31s
+TOTAL                                 1695    871    49%
+24 passed, 2 warnings in 1.78s

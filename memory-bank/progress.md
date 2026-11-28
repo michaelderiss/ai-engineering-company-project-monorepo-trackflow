@@ -55,9 +55,13 @@
   `services.api.incidents.get_incident()` rather than a simulated dataset.
 - Added automatic classify/RAG/ticket/both routing and a 3-second incident lookup
   timeout. Missing, failed, and timed-out tickets use an explicit honest fallback.
+- Bare numeric incident references are recognized in status/state/lookup
+  questions without routing numbers in policy questions to the ticket tool.
 - Extended agent traces to record the routing decision, source order, and live
   ticket result when applicable.
-- Added ticket-routing, RAG-routing, not-found, contract, and timeout evals.
+- Added ticket-routing, RAG-routing, real repository integration, not-found,
+  contract, and timeout evals. Ticket trace evidence is generated using a
+  temporary SQLite database through the actual incident repository functions.
 
 ## INFRA-40 — Dockerization & Production Deploy
 

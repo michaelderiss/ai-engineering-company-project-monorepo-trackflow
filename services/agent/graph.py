@@ -54,7 +54,12 @@ def receive_question(state: AgentState) -> AgentState:
 
 def classify_route(state: AgentState) -> AgentState:
     question = state["question"].lower()
-    match = re.search(r"\b(?:ticket|incident)\s*(?:#|no\.?|number)?\s*(\d+)\b", question)
+    match = re.search(
+        r"\b(?:ticket|incident)\s*(?:#|no\.?|number)?\s*(\d+)\b",
+        question,
+    )
+    if match is None and re.search(r"\b(?:status|state|lookup|show|find)\b", question):
+        match = re.search(r"\b(\d+)\b", question)
     ticket_id = int(match.group(1)) if match else None
 
     rag_terms = (

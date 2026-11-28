@@ -40,6 +40,10 @@ missing-ticket outcomes return `I couldn't confirm that ticket's status right no
 instead of inventing live status. The incident route remains bearer-protected for
 HTTP callers; the in-process tool does not require or hardcode credentials.
 
+Ticket IDs can be explicit (`ticket 482`) or bare when the question asks for a
+status/state/lookup (`What's the status of 482?`). Other numbers in policy
+questions, such as “30-day return policy,” do not trigger ticket lookup.
+
 ## Telemetry Event Storage
 
 Telemetry uses `TELEMETRY_DATABASE_URL`, separate from inventory's `DATABASE_URL`. Apply `services/telemetry/schema.sql` to the Supabase project to create the event table and indexes. The service exposes `POST /api/telemetry/events`; it validates each event independently and returns `received`, `stored`, and `rejected` counts. API timing and successful or rejected supplier mutations are emitted from the FastAPI service without changing either frontend.
