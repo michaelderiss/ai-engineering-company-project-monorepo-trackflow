@@ -1,0 +1,97 @@
+{
+  "run_id": "9cedb82f-42ad-4d7b-944e-5eb77e6a2551",
+  "thread_id": "agent-9cedb82f-42ad-4d7b-944e-5eb77e6a2551",
+  "status": "completed",
+  "nodes": [
+    {
+      "node": "receive",
+      "output": {
+        "question": "What is the standard return policy?",
+        "answer": "",
+        "error": "",
+        "ticket": null,
+        "sources": []
+      }
+    },
+    {
+      "node": "classify",
+      "output": {
+        "route": "rag",
+        "ticket_id": null
+      }
+    },
+    {
+      "node": "retrieve",
+      "output": {
+        "sources": [
+          "rag"
+        ]
+      }
+    },
+    {
+      "node": "generate",
+      "output": {
+        "answer": "Eligible products have a 30-day return window."
+      }
+    }
+  ],
+  "answer": "Eligible products have a 30-day return window.",
+  "error": "",
+  "checkpoints": [
+    {},
+    {
+      "question": "What is the standard return policy?"
+    },
+    {
+      "question": "What is the standard return policy?",
+      "context": [],
+      "answer": "",
+      "error": "",
+      "sources": []
+    },
+    {
+      "question": "What is the standard return policy?",
+      "context": [],
+      "answer": "",
+      "error": "",
+      "route": "rag",
+      "sources": []
+    },
+    {
+      "question": "What is the standard return policy?",
+      "context": [
+        {
+          "source_document": "returns-policy",
+          "section": "Standard Return Window",
+          "text": "TrackFlow offers a 30-day return window for eligible products."
+        }
+      ],
+      "answer": "",
+      "error": "",
+      "route": "rag",
+      "sources": [
+        "rag"
+      ]
+    },
+    {
+      "question": "What is the standard return policy?",
+      "context": [
+        {
+          "source_document": "returns-policy",
+          "section": "Standard Return Window",
+          "text": "TrackFlow offers a 30-day return window for eligible products."
+        }
+      ],
+      "answer": "Eligible products have a 30-day return window.",
+      "error": "",
+      "route": "rag",
+      "sources": [
+        "rag"
+      ]
+    }
+  ],
+  "evidence": {
+    "routing": "actual compiled graph execution",
+    "retrieval_and_generation": "stubbed to isolate and demonstrate routing"
+  }
+}
