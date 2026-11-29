@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, Field, root_validator
+from pydantic import BaseModel, ConfigDict, Field, root_validator
 
 Warehouse = Literal["LA", "ZGZ"]
 Category = Literal["fashion", "electronics", "cosmetics"]
@@ -26,8 +26,7 @@ class SKURead(SKUCreate):
     id: int
     current_stock: int
 
-    class Config:
-        orm_mode = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class StockEntryCreate(BaseModel):
@@ -45,8 +44,7 @@ class StockEntryRead(StockEntryCreate):
     created_at: datetime
     user_uuid: str
 
-    class Config:
-        orm_mode = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class StockExitCreate(BaseModel):
@@ -56,7 +54,7 @@ class StockExitCreate(BaseModel):
     tracking_number: str | None = Field(default=None, max_length=120)
     warehouse: Warehouse
 
-    @root_validator
+    @root_validator(skip_on_failure=True)
     def validate_tracking_number(cls, values: dict) -> dict:
         exit_type = values.get("exit_type")
         tracking_number = values.get("tracking_number")
@@ -77,8 +75,7 @@ class StockExitRead(StockExitCreate):
     created_at: datetime
     user_uuid: str
 
-    class Config:
-        orm_mode = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class SKUReference(BaseModel):
@@ -89,8 +86,7 @@ class SKUReference(BaseModel):
     category: Category
     warehouse: Warehouse
 
-    class Config:
-        orm_mode = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class StockOrderRead(BaseModel):
