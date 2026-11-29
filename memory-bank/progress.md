@@ -1,5 +1,20 @@
 # Progress
 
+## Milestone 8 Part 2 — CX agent harness and guardrails (feature/agent-guardrails)
+
+- Secured the existing CX agent (Ticket #SEC-114): new CX system prompt with
+  explicit system/user/untrusted-data separation, input guards (jailbreak,
+  order authorization, personal use, sensitive data, country policy, scope
+  redirect), RAG/MCP/memory isolation, memory-poisoning filter, and output
+  validation. Guardrail triggers are logged with failure type and summarized via
+  `GET /agent/guardrails/summary` and `scripts/guardrail_report.py`.
+- Covers the 4 BRIEFING cases (jailbreak, essay, foreign order #45821, Spain
+  policy for a Los Angeles order) plus 13 jailbreak rephrasings in deterministic
+  tests; agent/memory/RAG suites pass with no live LLM.
+- Pending: open the PR from `feature/agent-guardrails`, merge to `main` after
+  approval. Optional live-model smoke checks need `OPENAI_API_KEY`. Real customer
+  auth must replace `DEMO_SESSIONS` before exposure to real users.
+
 ## MCP OAuth tools and agent migration
 
 - Added the standalone Streamable HTTP MCP server under `mcps/`, using MCP Auth

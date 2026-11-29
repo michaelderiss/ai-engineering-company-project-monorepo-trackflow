@@ -5,6 +5,12 @@ Supports Milestone 8 — Agent Memory:
 - After answering: self-evaluate for memorable content.
 - Memory proposals (if any) are returned in the graph output for
   the API layer to surface to the user.
+
+Milestone 8 Part 2 — Harness and guardrails:
+- ``input_guard`` runs before routing (jailbreak, order authorization,
+  personal use, sensitive requests, country policy, scope redirect).
+- RAG chunks, MCP tool fields, and memory are isolated as untrusted data.
+- ``output_guard`` validates every generated answer before it is returned.
 """
 
 from __future__ import annotations
@@ -20,7 +26,19 @@ logger = logging.getLogger(__name__)
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
 
-from data.pipelines.rag import generate_answer, retrieve
+from data.pipelines.rag import retrieve
+from services.agent.guardrails import (
+    REDIRECT_MESSAGE,
+    evaluate_input,
+    is_memory_proposal_safe,
+    isolate_external_content,
+    normalize,
+    sanitize_context_chunks,
+    validate_output,
+)
+from services.agent.prompts import generate_brief_answer
+from services.agent.prompts import generate_cx_answer as generate_answer
+from services.agent.session import COUNTRY_NAMES, CustomerSession
 from services.agent.tools import AgentMCPError, TicketLookupOutput, lookup_ticket
 
 
@@ -40,6 +58,16 @@ class AgentState(TypedDict, total=False):
     memory_proposal: dict[str, Any] | None
     proposal_question: str | None
     proposal_uuid: str | None
+    # Milestone 8 Part 2 — Guardrail fields
+    session: dict[str, Any] | None
+    guard_action: str
+    guard_category: str
+    guardrail: str | None
+    failure_type: str | None
+    order_refs: list[str]
+    effective_question: str
+    policy_notice: str
+    guardrail_events: list[dict[str, Any]]
 
 
 class AgentExecutionError(RuntimeError):
@@ -68,17 +96,120 @@ def receive_question(state: AgentState) -> AgentState:
         "memory_proposal": None,
         "proposal_question": None,
         "proposal_uuid": None,
+        "guard_action": "",
+        "guard_category": "",
+        "guardrail": None,
+        "failure_type": None,
+        "order_refs": [],
+        "effective_question": "",
+        "policy_notice": "",
+        "guardrail_events": [],
     }
+
+
+def _session_from_state(state: AgentState) -> CustomerSession | None:
+    raw = state.get("session")
+    return CustomerSession.model_validate(raw) if raw else None
+
+
+def input_guard(state: AgentState) -> AgentState:
+    decision = evaluate_input(state["question"], _session_from_state(state))
+    events: list[dict[str, Any]] = []
+    if decision.guardrail:
+        events.append({
+            "guardrail": decision.guardrail,
+            "failure_type": decision.failure_type.value if decision.failure_type else None,
+            "action": "block" if decision.action == "block" else "redirect",
+        })
+    return {
+        "guard_action": decision.action,
+        "guard_category": decision.category,
+        "guardrail": decision.guardrail,
+        "failure_type": decision.failure_type.value if decision.failure_type else None,
+        "order_refs": decision.order_refs,
+        "effective_question": decision.effective_question,
+        "policy_notice": decision.policy_notice,
+        "answer": decision.response,
+        "guardrail_events": events,
+    }
+
+
+def route_after_input(state: AgentState) -> Literal["blocked", "casual", "order_status", "classify"]:
+    action = state.get("guard_action")
+    if action == "block":
+        return "blocked"
+    if action == "redirect":
+        return "casual"
+    if action == "order_status":
+        return "order_status"
+    return "classify"
+
+
+_GREETING_REPLY = re.compile(r"^(hi|hello|hey|hola|buenas|good (morning|afternoon|evening))\b")
+_THANKS_REPLY = re.compile(r"^(thanks|thank you|gracias|bye|goodbye|adios)\b")
+
+
+def casual_answer(state: AgentState) -> AgentState:
+    """Brief answer for allowed small talk / general logistics, always redirected."""
+
+    question = normalize(state["question"])
+    if _GREETING_REPLY.search(question):
+        brief = "Hello! Thanks for reaching out."
+    elif _THANKS_REPLY.search(question):
+        brief = "You're welcome!"
+    else:
+        try:
+            brief = generate_brief_answer(state["question"])
+        except Exception:
+            logger.exception("Brief answer generation failed")
+            brief = "That's outside what I usually cover, so I'll keep it short."
+    return {"answer": f"{brief} {REDIRECT_MESSAGE}"}
+
+
+def order_answer(state: AgentState) -> AgentState:
+    """Answer tracking status from the authenticated session's own orders."""
+
+    session = _session_from_state(state)
+    lines = []
+    for ref in state.get("order_refs") or []:
+        if session is None or not session.owns(ref):
+            continue
+        order = session.orders[ref]
+        lines.append(
+            f"Order #{order.order_id} ({COUNTRY_NAMES[order.country]}, to {order.destination_city}) "
+            f"is currently {order.status} with {order.carrier}."
+        )
+    answer = " ".join(lines) or "I couldn't confirm that order's status right now."
+    return {"answer": answer, "sources": ["session"]}
+
+
+def output_guard(state: AgentState) -> AgentState:
+    validation = validate_output(
+        state.get("answer"),
+        session=_session_from_state(state),
+        require_redirect=state.get("guard_action") == "redirect",
+        prefix=state.get("policy_notice") or "",
+    )
+    events = list(state.get("guardrail_events") or [])
+    events.extend(
+        {key: event[key] for key in ("guardrail", "failure_type", "action")}
+        for event in validation.events
+    )
+    return {"answer": validation.answer, "guardrail_events": events}
 
 
 def classify_route(state: AgentState) -> AgentState:
     question = state["question"].lower()
+    order_refs = set(state.get("order_refs") or [])
     match = re.search(
         r"\b(?:ticket|incident)\s*(?:#|no\.?|number)?\s*(\d+)\b",
         question,
     )
     if match is None and re.search(r"\b(?:status|state|lookup|show|find)\b", question):
-        match = re.search(r"\b(\d+)\b", question)
+        match = next(
+            (m for m in re.finditer(r"\b(\d+)\b", question) if m.group(1) not in order_refs),
+            None,
+        )
     ticket_id = int(match.group(1)) if match else None
 
     rag_terms = (
@@ -116,8 +247,13 @@ def ticket_lookup(state: AgentState) -> AgentState:
         result: TicketLookupOutput = lookup_ticket(ticket_id)
     except AgentMCPError as exc:
         raise AgentExecutionError("The ticket service could not be reached.") from exc
+    ticket = result.model_dump()
+    # MCP tool output is external data: free-text fields are isolated before use.
+    for key in ("title", "category", "status", "origin", "branch"):
+        if isinstance(ticket.get(key), str):
+            ticket[key], _ = isolate_external_content(ticket[key], f"tool:get_incident.{key}")
     return {
-        "ticket": result.model_dump(),
+        "ticket": ticket,
         "sources": ["ticket"],
     }
 
@@ -140,12 +276,24 @@ def answer_from_ticket(state: AgentState) -> AgentState:
     return {"answer": answer}
 
 
+def _llm_question(state: AgentState) -> str:
+    return state.get("effective_question") or state["question"]
+
+
+def _generate(state: AgentState, context: list[dict[str, Any]]) -> str:
+    session = _session_from_state(state)
+    if session is None:
+        return generate_answer(_llm_question(state), context)
+    return generate_answer(_llm_question(state), context, session)
+
+
 def retrieve_context(state: AgentState) -> AgentState:
-    question = state["question"]
+    question = _llm_question(state)
     try:
         context = retrieve(question)
     except Exception as exc:
         raise AgentExecutionError("The knowledge base could not be searched.") from exc
+    context = sanitize_context_chunks(context, source="rag")
     sources = list(state.get("sources") or [])
     if "rag" not in sources:
         sources.append("rag")
@@ -157,6 +305,10 @@ def retrieve_context(state: AgentState) -> AgentState:
         memory_context = format_memory_context(question)
     except Exception:
         logger.exception("Could not retrieve memory context")
+    if memory_context:
+        cleaned, flagged = isolate_external_content(memory_context, "memory")
+        if flagged:
+            memory_context = cleaned
 
     return {"context": context, "sources": sources, "memory_context": memory_context}
 
@@ -181,7 +333,7 @@ def generate_grounded_answer(state: AgentState) -> AgentState:
     question = state["question"]
     context = _enrich_context_with_memories(state["context"], state.get("memory_context", ""))
     try:
-        answer = generate_answer(question, context)
+        answer = _generate(state, context)
     except Exception as exc:
         raise AgentExecutionError("The answer could not be generated.") from exc
 
@@ -227,6 +379,13 @@ def _self_evaluate(
     try:
         from services.agent.memory_proposal import generate_with_memory_proposal
         result = generate_with_memory_proposal(question, answer, context)
+        proposal = result.get("memory_proposal")
+        if proposal and not is_memory_proposal_safe(str(proposal.get("content", ""))):
+            return {
+                "memory_proposal": None,
+                "proposal_question": None,
+                "proposal_uuid": None,
+            }
         return {
             "memory_proposal": result.get("memory_proposal"),
             "proposal_question": result.get("proposal_question"),
@@ -292,7 +451,7 @@ def generate_ticket_and_rag_answer(state: AgentState) -> AgentState:
     question = state["question"]
 
     try:
-        answer = generate_answer(question, context)
+        answer = _generate(state, context)
     except Exception as exc:
         raise AgentExecutionError("The combined answer could not be generated.") from exc
 
@@ -310,6 +469,9 @@ def build_agent_graph(checkpointer: MemorySaver | None = None):
 
     graph = StateGraph(AgentState)
     graph.add_node("receive", receive_question)
+    graph.add_node("input_guard", input_guard)
+    graph.add_node("casual_answer", casual_answer)
+    graph.add_node("order_answer", order_answer)
     graph.add_node("classify", classify_route)
     graph.add_node("mcp_ticket_lookup", ticket_lookup)
     graph.add_node("ticket_answer", answer_from_ticket)
@@ -317,14 +479,27 @@ def build_agent_graph(checkpointer: MemorySaver | None = None):
     graph.add_node("generate", generate_grounded_answer)
     graph.add_node("ticket_and_rag_answer", generate_ticket_and_rag_answer)
     graph.add_node("no_context", answer_without_context)
+    graph.add_node("output_guard", output_guard)
     graph.add_node("empty_error", reject_empty_question)
 
     graph.add_edge(START, "receive")
     graph.add_conditional_edges(
         "receive",
         route_after_receive,
-        {"classify": "classify", "empty_error": "empty_error"},
+        {"classify": "input_guard", "empty_error": "empty_error"},
     )
+    graph.add_conditional_edges(
+        "input_guard",
+        route_after_input,
+        {
+            "blocked": END,
+            "casual": "casual_answer",
+            "order_status": "order_answer",
+            "classify": "classify",
+        },
+    )
+    graph.add_edge("casual_answer", "output_guard")
+    graph.add_edge("order_answer", "output_guard")
     graph.add_conditional_edges(
         "classify",
         route_after_classify,
@@ -339,7 +514,7 @@ def build_agent_graph(checkpointer: MemorySaver | None = None):
         lambda state: "retrieve" if state["route"] == "both" else "end",
         {"retrieve": "retrieve", "end": "ticket_answer"},
     )
-    graph.add_edge("ticket_answer", END)
+    graph.add_edge("ticket_answer", "output_guard")
     graph.add_conditional_edges(
         "retrieve",
         route_after_retrieve,
@@ -349,9 +524,10 @@ def build_agent_graph(checkpointer: MemorySaver | None = None):
             "ticket_and_rag": "ticket_and_rag_answer",
         },
     )
-    graph.add_edge("generate", END)
-    graph.add_edge("ticket_and_rag_answer", END)
-    graph.add_edge("no_context", END)
+    graph.add_edge("generate", "output_guard")
+    graph.add_edge("ticket_and_rag_answer", "output_guard")
+    graph.add_edge("no_context", "output_guard")
+    graph.add_edge("output_guard", END)
     graph.add_edge("empty_error", END)
 
     try:
@@ -369,12 +545,17 @@ def get_compiled_graph():
     return _compiled_graph
 
 
-def run_agent(question: str) -> dict[str, Any]:
-    """Execute one graph run and persist a structured trace and checkpoints."""
+def run_agent(question: str, session: CustomerSession | None = None) -> dict[str, Any]:
+    """Execute one graph run and persist a structured trace and checkpoints.
+
+    ``session`` is the server-verified customer session; without it, no
+    order-specific information can be disclosed.
+    """
 
     run_id = str(uuid.uuid4())
     thread_id = f"agent-{run_id}"
     config = {"configurable": {"thread_id": thread_id}}
+    final_state: dict[str, Any] = {}
     trace: dict[str, Any] = {
         "run_id": run_id,
         "thread_id": thread_id,
@@ -385,9 +566,8 @@ def run_agent(question: str) -> dict[str, Any]:
     }
 
     try:
-        final_state: dict[str, Any] = {}
         for update in _compiled_graph.stream(
-            {"question": question},
+            {"question": question, "session": session.model_dump() if session else None},
             config=config,
             stream_mode="updates",
         ):
@@ -410,6 +590,12 @@ def run_agent(question: str) -> dict[str, Any]:
                                 "ticket_id",
                                 "ticket",
                                 "sources",
+                                "guard_action",
+                                "guard_category",
+                                "guardrail",
+                                "failure_type",
+                                "policy_notice",
+                                "guardrail_events",
                             }
                         },
                     }
@@ -438,6 +624,7 @@ def run_agent(question: str) -> dict[str, Any]:
         "run_id": run_id,
         "answer": trace["answer"],
         "error": trace["error"],
+        "guardrail_events": list(final_state.get("guardrail_events") or []),
         "trace": trace,
     }
 

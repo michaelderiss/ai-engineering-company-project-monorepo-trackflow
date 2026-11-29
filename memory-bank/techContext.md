@@ -86,6 +86,34 @@
   Playground verification through a public Codespaces port and a configured
   OIDC provider remains an operator validation step.
 
+## CX Agent Harness and Guardrails (Milestone 8 Part 2)
+
+- The hardened agent is the same CX LangGraph/RAG/MCP/memory agent. Graph flow:
+  `receive -> input_guard -> (END if blocked | casual_answer | order_answer |
+  classify -> ...) -> output_guard -> END`. `run_agent(question, session=None)`.
+- `services/agent/prompts.py` holds the CX system prompt (Valentina Cruz's
+  first-line agent; domain = tracking, returns/SLAs by US vs Spain, incidents).
+  Messages: system prompt + server-built session system message; RAG/tool/memory
+  text goes in `<untrusted_document>` tags and customer text in `<user_message>`
+  tags inside the user role. The prompt contains a canary used for leak detection.
+  `data.pipelines.rag.generate_answer` (salesperson prompt) is still used by
+  `/knowledge/query` only.
+- `services/agent/guardrails.py` layers: instruction override (EN/ES, leetspeak,
+  zero-width, spaced letters), session order authorization, personal use,
+  sensitive-data requests, US/ES policy mixing (rewrites the retrieval question
+  to the order's country), scope redirect, external-content isolation, memory
+  poisoning filter, output validation (JSON/empty/oversize, prompt leak, carrier
+  rates, commercial terms, warehouse locations, foreign order IDs).
+- Every trigger is logged on `trackflow.agent.guardrails` with failure type
+  `structural|content|security` and counted in-process; exposed by
+  `GET /agent/guardrails/summary` (`POST /agent/guardrails/reset`) and by
+  `uv run python scripts/guardrail_report.py` (offline, stubs LLM/RAG).
+- `services/agent/session.py` `DEMO_SESSIONS` stands in for real customer-portal
+  auth; `/agent/query` accepts optional `session_id` (unknown id -> 401).
+  Order references require a session that owns them; bare incident ticket IDs
+  keep the previous MCP ticket behavior.
+- Deterministic tests: `tests/pipelines/test_agent_guardrails.py` (no live LLM).
+
 This repository now combines three active implementation layers:
 
 - repo-level agent governance and memory-bank rules
