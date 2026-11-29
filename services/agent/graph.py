@@ -1,11 +1,21 @@
-"""Explicit LangGraph flow over the existing TrackFlow RAG functions."""
+"""Explicit LangGraph flow over the existing TrackFlow RAG functions.
+
+Supports Milestone 8 — Agent Memory:
+- Before answering: retrieve relevant memories and inject as context.
+- After answering: self-evaluate for memorable content.
+- Memory proposals (if any) are returned in the graph output for
+  the API layer to surface to the user.
+"""
 
 from __future__ import annotations
 
+import logging
 import threading
 import uuid
 import re
 from typing import Any, Literal, TypedDict
+
+logger = logging.getLogger(__name__)
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -25,6 +35,11 @@ class AgentState(TypedDict, total=False):
     ticket_id: int | None
     ticket: dict[str, Any] | None
     sources: list[str]
+    # Milestone 8 — Memory fields
+    memory_context: str
+    memory_proposal: dict[str, Any] | None
+    proposal_question: str | None
+    proposal_uuid: str | None
 
 
 class AgentExecutionError(RuntimeError):
@@ -49,6 +64,10 @@ def receive_question(state: AgentState) -> AgentState:
         "error": "",
         "ticket": None,
         "sources": [],
+        "memory_context": "",
+        "memory_proposal": None,
+        "proposal_question": None,
+        "proposal_uuid": None,
     }
 
 
@@ -130,20 +149,61 @@ def retrieve_context(state: AgentState) -> AgentState:
     sources = list(state.get("sources") or [])
     if "rag" not in sources:
         sources.append("rag")
-    return {"context": context, "sources": sources}
+
+    # Enrich with remembered context from M8 memory store
+    memory_context = ""
+    try:
+        from services.agent.memory_proposal import format_memory_context
+        memory_context = format_memory_context(question)
+    except Exception:
+        logger.exception("Could not retrieve memory context")
+
+    return {"context": context, "sources": sources, "memory_context": memory_context}
+
+
+def _enrich_context_with_memories(context: list[dict[str, Any]], memory_context: str) -> list[dict[str, Any]]:
+    """Append remembered context as a synthetic document chunk if present."""
+    if not memory_context:
+        return context
+    enriched = list(context)
+    enriched.append({
+        "source_document": "agent-memory",
+        "section": "Remembered context",
+        "text": memory_context,
+        "company": "trackflow",
+        "language": "en",
+        "chunk_index": len(context),
+    })
+    return enriched
 
 
 def generate_grounded_answer(state: AgentState) -> AgentState:
+    question = state["question"]
+    context = _enrich_context_with_memories(state["context"], state.get("memory_context", ""))
     try:
-        answer = generate_answer(state["question"], state["context"])
+        answer = generate_answer(question, context)
     except Exception as exc:
         raise AgentExecutionError("The answer could not be generated.") from exc
-    return {"answer": answer}
+
+    # M8: self-evaluate for memory proposal
+    proposal_data = _self_evaluate(question, answer, context)
+
+    return {
+        "answer": answer,
+        **proposal_data,
+    }
 
 
 def answer_without_context(state: AgentState) -> AgentState:
+    question = state["question"]
+    answer = "I don't have enough information in our knowledge base to answer that."
+
+    # M8: self-evaluate for memory proposal even without RAG context
+    proposal_data = _self_evaluate(question, answer, [])
+
     return {
-        "answer": "I don't have enough information in our knowledge base to answer that.",
+        "answer": answer,
+        **proposal_data,
     }
 
 
@@ -152,6 +212,33 @@ def reject_empty_question(state: AgentState) -> AgentState:
         "answer": "",
         "error": "Question must not be empty.",
     }
+
+
+def _self_evaluate(
+    question: str,
+    answer: str,
+    context: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Run self-evaluation for memory proposals.
+
+    Returns a dict with memory_proposal, proposal_question, proposal_uuid keys
+    (all None if nothing to remember).
+    """
+    try:
+        from services.agent.memory_proposal import generate_with_memory_proposal
+        result = generate_with_memory_proposal(question, answer, context)
+        return {
+            "memory_proposal": result.get("memory_proposal"),
+            "proposal_question": result.get("proposal_question"),
+            "proposal_uuid": result.get("proposal_uuid"),
+        }
+    except Exception:
+        logger.exception("Self-evaluation failed")
+        return {
+            "memory_proposal": None,
+            "proposal_question": None,
+            "proposal_uuid": None,
+        }
 
 
 def route_after_receive(state: AgentState) -> Literal["classify", "empty_error"]:
@@ -200,11 +287,22 @@ def generate_ticket_and_rag_answer(state: AgentState) -> AgentState:
             "chunk_index": 0,
         })
 
+    # Enrich with remembered context
+    context = _enrich_context_with_memories(context, state.get("memory_context", ""))
+    question = state["question"]
+
     try:
-        answer = generate_answer(state["question"], context)
+        answer = generate_answer(question, context)
     except Exception as exc:
         raise AgentExecutionError("The combined answer could not be generated.") from exc
-    return {"answer": answer}
+
+    # M8: self-evaluate for memory proposal
+    proposal_data = _self_evaluate(question, answer, context)
+
+    return {
+        "answer": answer,
+        **proposal_data,
+    }
 
 
 def build_agent_graph(checkpointer: MemorySaver | None = None):
