@@ -17,6 +17,7 @@
   warehouse + lastmile, request-3 (carrier rate pitch) → discarded.
 - Tests: `tests/pipelines/test_rfp_intake.py` and `tests/test_rfp_api.py`.
   Full suite: 382 passed.
+- `.gitattributes` marks `*.pdf` binary so the sample RFPs survive `core.autocrlf` checkouts.
 - Pending: open the PR against `main` and request tech-lead review. Part 2
   consumes tickets where `status=intake_complete AND ready_for_drafting`.
 
