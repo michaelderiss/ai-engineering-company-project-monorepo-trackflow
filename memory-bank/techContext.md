@@ -1,5 +1,36 @@
 # Technical Context
 
+## RFP intake & routing (Milestone 9 Part 1)
+
+- Pipeline: `data/pipelines/rfp_intake/graph.py` is its own `StateGraph`:
+  convert → classify → (discard | extract_metadata → orchestrate → Send
+  `department_worker` × N → synthesize → route_handoff). Nodes do no DB I/O.
+  `runner.process_ticket()` persists the result and reports `stage`.
+- Department registry (`departments.py`), used exactly as in the BRIEFING:
+  - `warehouse`: Ana Whitfield
+  - `lastmile`: Carlos Vega
+  - `reverse`: Sofía Ramos
+  - Unowned requests escalate to Miguel Torres.
+  - Currency follows the client country: US→USD, ES→EUR.
+- Agents: rules-based by default. With `OPENAI_API_KEY` set, the classifier and
+  workers ask the LLM first and fall back to the rules when the answer is
+  missing or invalid. `RFP_INTAKE_LLM=off` forces the rules. Workers drop
+  any LLM aspect that cites a number not found in the subtask.
+- Readability: py-readability-metrics. Texts under 100 words get the same
+  formulas applied to the library's counts and are flagged `low_confidence`.
+  When NLTK `punkt_tab` is missing, a regex sentence splitter is used.
+- Persistence: `services/api/rfp_models.py` and `rfp_store.py` on the inventory
+  engine (`DATABASE_URL`). Tables are `rfp_tickets`, `rfp_metadata` and
+  `rfp_department_sections` (Part 2/3 columns already exist). Status
+  vocabulary follows the BRIEFING. A crashed job stays `analyzing` with
+  `stage=failed` plus the error. At startup, stale `analyzing` tickets are
+  marked failed.
+- API: `services/api/routes/rfp.py` (`/api/rfp/*`, existing app, reached
+  through the backoffice `/api` rewrite). Upload uses FastAPI BackgroundTasks.
+  The Part 2 handoff contract `trackflow.rfp_intake.handoff/v1` is stored in
+  `rfp_tickets.handoff` with the `ready_for_drafting` flag (see the pipeline
+  README).
+
 ## DEV-55 Celery async reporting
 
 - `services/celery_app.py` creates the shared Celery app using `REDIS_URL` for both broker and result backend; Compose defaults to `redis://redis:6379/0`. A host-launched worker must use `redis://localhost:6379/0` when Redis is published by Compose.

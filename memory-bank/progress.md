@@ -1,5 +1,25 @@
 # Progress
 
+## Milestone 9 Part 1 — RFP intake & routing (feature/rfp-intake)
+
+- Added a dedicated LangGraph `data/pipelines/rfp_intake/`:
+  MarkItDown PDF→Markdown + py-readability-metrics, classifier, metadata
+  extraction, orchestrator, parallel warehouse/lastmile/reverse workers (Send),
+  synthesizer, and routing handoff. Kept separate from the CX agent graph.
+- Extended the existing API with `/api/rfp/tickets` (202 async upload,
+  pollable status, handoff, reprocess/manager override). PDFs go under
+  `data/raw/rfp_intake/` (git-ignored). Ticket, metadata and per-department
+  key aspects persist in SQLModel tables on `DATABASE_URL`.
+- Added the backoffice page `/rfp-intake` (upload, live status polling, and the
+  per-department "what to ask whom" view). Official BRIEFING sample PDFs are in
+  `rfp-requests/trackflow/`. Verified through the UI: request-1 (ModaViva, ES/EUR)
+  → warehouse + reverse, request-2 (Luna Cosmetics, US/USD, 5,000/month) →
+  warehouse + lastmile, request-3 (carrier rate pitch) → discarded.
+- Tests: `tests/pipelines/test_rfp_intake.py` and `tests/test_rfp_api.py`.
+  Full suite: 382 passed.
+- Pending: open the PR against `main` and request tech-lead review. Part 2
+  consumes tickets where `status=intake_complete AND ready_for_drafting`.
+
 ## Milestone 8 Part 2 — CX agent harness and guardrails (feature/agent-guardrails)
 
 - Secured the existing CX agent (Ticket #SEC-114): new CX system prompt with

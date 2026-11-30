@@ -30,6 +30,8 @@ dependencies = [
   "mcp>=1.9.2,<2",
   "langchain-mcp-adapters>=0.3.2,<0.4",
   "mcpauth",
+  "markitdown[pdf]>=0.1.9",
+  "py-readability-metrics>=1.4.5",
 ]
 
 [project.scripts]
