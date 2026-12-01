@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 from services.api.models import Country, Currency, Role, SupplierStatus
 
@@ -28,8 +28,7 @@ class ProfileResponse(BaseModel):
     phone: str | None = None
     address: str | None = None
 
-    class Config:
-        orm_mode = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class CurrentUserResponse(BaseModel):
@@ -154,8 +153,7 @@ class SKUReferenceResponse(BaseModel):
     warehouse: Literal["LA", "ZGZ"]
     minimum_stock: int = 0
 
-    class Config:
-        orm_mode = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class StockOrderResponse(BaseModel):
