@@ -1,5 +1,97 @@
 # Technical Context
 
+## RFP response generation & evaluation (Milestone 9 Part 2)
+
+- `data/pipelines/rfp_response/graph.py` has two graphs:
+  - Outer graph: `prepare → Send section_loop × N → collect`.
+  - Section subgraph: `generate → readability ‖ relevance ‖ compliance →
+    judge`. The judge loops back to `generate` with
+    `feedback_for_generator`, or ends as `passed` / `needs_human_review`.
+  - Evaluators write to separate state keys, so parallel writes never
+    conflict.
+  - Input contract is `trackflow.rfp_intake.handoff/v1`. Output contract is
+    `trackflow.rfp_response.approval_handoff/v1`.
+- Generators are separate modules under `generators/`. Each exposes
+  `template`, `pricing_block`, `tier_table` and `SLA_SCOPE`.
+  - First draft: the LLM when `OPENAI_API_KEY` is set, otherwise the KB
+    template.
+  - Retry: an LLM rewrite, otherwise `reviser.revise(previous_draft,
+    evaluation, ctx, department)`. The reviser re-uses the guideline checks
+    line by line and inserts the best-matching KB template block.
+  - `knowledge.py` parses `docs/company-knowledge-base/*.en.md` directly (no
+    Qdrant needed), including the client rate card (shipment/return list
+    prices and tiers). It never returns carrier rates.
+- `guidelines.py` rule ids:
+  - `brief-currency-by-country`
+  - `brief-ontime-sla-pct`
+  - `brief-returns-min-48h`
+  - `brief-volume-discount-table`
+  - `brief-no-carrier-rates`
+  - `kb-discount-approval`
+  - `kb-seasonal-sla-exception`
+  - `kb-international-returns-manual`
+
+  The proposal-level §5.2 SLA % is owned by one active section
+  (`proposal_obligations`). The §5.4 tier table is required in every section.
+- Ticket status is derived from the section rows on every event:
+  - `drafting` while any section is pending, drafting or revising; otherwise
+    `under_evaluation`.
+  - Final status is `needs_human_review` if any section is provisional, else
+    `under_evaluation` with `stage=approval_handoff_ready`.
+  - Part 3 statuses are not used.
+  - `rfp_store.RESTING_STAGES` marks the stages where no job is running.
+    Reprocess and redraft return 409 while a job is running.
+- Env settings:
+  - `RFP_AUTO_DRAFT` (on)
+  - `RFP_MAX_ITERATIONS` (3)
+  - `RFP_ONTIME_SLA_PCT` (95)
+  - `RFP_READABILITY_MAX_GRADE` (14)
+
+## RFP intake & routing (Milestone 9 Part 1)
+
+- Pipeline: `data/pipelines/rfp_intake/graph.py` is its own `StateGraph`:
+  convert → classify → (discard | extract_metadata → orchestrate → Send
+  `department_worker` × N → synthesize → route_handoff). Nodes do no DB I/O.
+  `runner.process_ticket()` persists the result and reports `stage`.
+- Department registry (`departments.py`), used exactly as in the BRIEFING:
+  - `warehouse`: Ana Whitfield
+  - `lastmile`: Carlos Vega
+  - `reverse`: Sofía Ramos
+  - Unowned requests escalate to Miguel Torres.
+  - Currency follows the client country: US→USD, ES→EUR.
+- Agents: rules-based by default. With `OPENAI_API_KEY` set, the classifier and
+  workers ask the LLM first and fall back to the rules when the answer is
+  missing or invalid. `RFP_INTAKE_LLM=off` forces the rules. Workers drop
+  any LLM aspect that cites a number not found in the subtask.
+- Readability: py-readability-metrics. Texts under 100 words get the same
+  formulas applied to the library's counts and are flagged `low_confidence`.
+  When NLTK `punkt_tab` is missing, a regex sentence splitter is used.
+- Persistence: `services/api/rfp_models.py` and `rfp_store.py` on the inventory
+  engine (`DATABASE_URL`). Tables are `rfp_tickets`, `rfp_metadata` and
+  `rfp_department_sections` (Part 2/3 columns already exist). Status
+  vocabulary follows the BRIEFING. A crashed job stays `analyzing` with
+  `stage=failed` plus the error. At startup, stale `analyzing` tickets are
+  marked failed.
+- API: `services/api/routes/rfp.py` (`/api/rfp/*`, existing app, reached
+  through the backoffice `/api` rewrite). Upload uses FastAPI BackgroundTasks.
+  The Part 2 handoff contract `trackflow.rfp_intake.handoff/v1` is stored in
+  `rfp_tickets.handoff` with the `ready_for_drafting` flag (see the pipeline
+  README).
+
+## DEV-55 Celery async reporting
+
+- `services/celery_app.py` creates the shared Celery app using `REDIS_URL` for both broker and result backend; Compose defaults to `redis://redis:6379/0`. A host-launched worker must use `redis://localhost:6379/0` when Redis is published by Compose.
+- `services/reporting/routes.py` enqueues the existing weekly warehouse/client performance flow; its message contains only `week_start`. The status endpoint maps Celery states and exposes JSON result/error for terminal tasks.
+- `services/reporting/tasks.py` runs the ETL in a separate worker process, late-acks on success, enforces 840s soft/900s hard time limits, retries three times at 2/4/8 seconds, then writes terminal attempt/error/time to `reporting.task_dead_letters` and posts a compact notice to the unconsumed `dead_letter` queue. DLQ persistence requires `TELEMETRY_DATABASE_URL` and schema write access.
+- Compose starts Redis with AOF/noeviction, the independent `worker`, and Flower at `localhost:5555`; the worker consumes only the normal `celery` queue. README contains startup/stop instructions.
+
+## Nightly telemetry orchestration
+
+- `scripts/nightly_export.py` is an independent CLI worker, not an API lifespan/background task. It targets yesterday in UTC by default; `TARGET_DATE=YYYY-MM-DD` supports replay/testing.
+- `services/job_runner.py` owns the `job_runs` lifecycle and status queries. `services/telemetry/job_runs.sql` installs the table/indexes in the same PostgreSQL database as telemetry (`TELEMETRY_DATABASE_URL`). A partial unique index on `job_name` where status is `processing` makes the status-based lock atomic across processes; no second lock is used.
+- The worker exports a deterministic UTC-day snapshot to `data/raw/telemetry_YYYY-MM-DD.csv` only when absent, then executes the existing `data.pipelines.pipeline` CLI in a subprocess. The CSV is audit backup only; Milestone 6 reads from telemetry DB. `job_runs` is orchestration metadata and remains separate from `reporting.pipeline_runs`.
+- Production scheduling is host crontab at 02:15 UTC (`CRON_TZ=UTC`, `15 2 * * *`); operational setup, environment, and sample log lines are in `scripts/NIGHTLY_EXPORT.md`. No host crontab is changed by repository code.
+
 ## Telemetry Event Storage
 
 - Telemetry persistence uses the dedicated PostgreSQL engine in
@@ -20,6 +112,85 @@
   no dashboard or separate auth metric is included.
 
 ## Current repository baseline
+
+## LangGraph RAG Agent
+
+- `services/agent/graph.py` defines an explicit `AgentState` TypedDict containing
+  only `question`, `context`, `answer`, and `error`.
+- `StateGraph` nodes are single-responsibility: receive, retrieve, generate,
+  no-context fallback, and empty-question rejection. Conditional edges route
+  after receive and retrieve rather than using a fixed sequence.
+- The graph is compiled once before execution with `MemorySaver`; each run uses
+  a unique thread ID. The in-memory trace store exposes node order and checkpoint
+  snapshots by run ID through `GET /agent/traces/{run_id}`.
+- `retrieve_context` calls `data.pipelines.rag.retrieve()` and
+  `generate_grounded_answer` calls `data.pipelines.rag.generate_answer()`.
+  The monolithic `query()` function is not called from the graph.
+
+## LangGraph External Tools
+
+- `services/agent/tools.py` defines `TicketLookupInput` and `TicketLookupOutput`
+  Pydantic contracts. `lookup_ticket()` calls `get_incident` on the OAuth-
+  protected server in `mcps/` using `MultiServerMCPClient` over Streamable HTTP,
+  with a 3-second timeout.
+- The MCP server owns the Incidents Manager HTTP boundary and read-only
+  inventory query boundary. The agent has no direct Incidents Manager code path.
+- The incident tool is separate from RAG retrieval. Routing is inferred by the
+  question, can select RAG, the MCP ticket tool, or both, and records `sources`
+  and node order in every trace.
+- Bare numeric IDs are interpreted as ticket references only when the question
+  contains a status/state/lookup intent; numbers in ordinary RAG policy questions
+  do not alone cause ticket routing.
+
+## OAuth MCP Server
+
+- `mcps/server.py` exposes `get_incident`, `create_incident`,
+  `update_incident_status`, and `query_inventory` over Streamable HTTP at `/mcp`.
+- MCP Auth is configured as an OAuth resource server using OIDC discovery,
+  JWKS-backed bearer JWT validation, Protected Resource Metadata, resource
+  audience binding, and tool-specific `incidents:read`, `incidents:write`, or
+  `inventory:read` scope checks. No inventory write scope exists; the explicit
+  `write` operation returns `READ_ONLY`.
+- The MCP server calls existing Incidents Manager and inventory API endpoints;
+  status changes use only `PATCH /api/incidents/{id}/status`. MCP OAuth access
+  tokens are not forwarded to the existing API; incident calls use the separate
+  server-side `MCP_TRACKFLOW_API_TOKEN`.
+- MCP Auth's published PyPI release predates its resource-server API, so the
+  project pins the upstream `v0.2.0b1` commit. The MCP server requires
+  `MCP_AUTH_ISSUER` and the externally reachable `MCP_RESOURCE_URL`; the agent
+  client additionally requires an audience-bound `MCP_AGENT_ACCESS_TOKEN`.
+- Automated tests cover tool discovery, authentication rejection, scope
+  enforcement, API contract paths, and inventory write denial. External MCP
+  Playground verification through a public Codespaces port and a configured
+  OIDC provider remains an operator validation step.
+
+## CX Agent Harness and Guardrails (Milestone 8 Part 2)
+
+- The hardened agent is the same CX LangGraph/RAG/MCP/memory agent. Graph flow:
+  `receive -> input_guard -> (END if blocked | casual_answer | order_answer |
+  classify -> ...) -> output_guard -> END`. `run_agent(question, session=None)`.
+- `services/agent/prompts.py` holds the CX system prompt (Valentina Cruz's
+  first-line agent; domain = tracking, returns/SLAs by US vs Spain, incidents).
+  Messages: system prompt + server-built session system message; RAG/tool/memory
+  text goes in `<untrusted_document>` tags and customer text in `<user_message>`
+  tags inside the user role. The prompt contains a canary used for leak detection.
+  `data.pipelines.rag.generate_answer` (salesperson prompt) is still used by
+  `/knowledge/query` only.
+- `services/agent/guardrails.py` layers: instruction override (EN/ES, leetspeak,
+  zero-width, spaced letters), session order authorization, personal use,
+  sensitive-data requests, US/ES policy mixing (rewrites the retrieval question
+  to the order's country), scope redirect, external-content isolation, memory
+  poisoning filter, output validation (JSON/empty/oversize, prompt leak, carrier
+  rates, commercial terms, warehouse locations, foreign order IDs).
+- Every trigger is logged on `trackflow.agent.guardrails` with failure type
+  `structural|content|security` and counted in-process; exposed by
+  `GET /agent/guardrails/summary` (`POST /agent/guardrails/reset`) and by
+  `uv run python scripts/guardrail_report.py` (offline, stubs LLM/RAG).
+- `services/agent/session.py` `DEMO_SESSIONS` stands in for real customer-portal
+  auth; `/agent/query` accepts optional `session_id` (unknown id -> 401).
+  Order references require a session that owns them; bare incident ticket IDs
+  keep the previous MCP ticket behavior.
+- Deterministic tests: `tests/pipelines/test_agent_guardrails.py` (no live LLM).
 
 This repository now combines three active implementation layers:
 
@@ -303,8 +474,33 @@ The backoffice and talent-pipeline-tracker apps now implement a complete JWT-bas
 - Milestone 2 logic in `src/` is currently authoritative for local utility behavior and demo coverage.
 - A future decision is needed on consolidation: keep `src/` as milestone playground vs move reusable logic to `packages/shared`.
 
+## DEV-53 nightly export worker notes
+
+- The standalone worker uses the UTC day for CSV and orchestration idempotency, then passes the Monday of that date's ISO week to the existing weekly ETL (`data.pipelines.pipeline --week-start`). This preserves Milestone 6's weekly aggregation contract; it does not read from the CSV.
+- Worker CLI loads repository-root `.env.worker` for local development with `override=False`. Production should provide `TELEMETRY_DATABASE_URL` via the host's secret environment file.
+- The installed Prefect 2 API uses `get_run_logger()` with no positional module name. Optional task failures must be caught explicitly by the load subflow if they are not to fail the pipeline.
+- End-to-end live check passed for target 2026-11-10: 20 CSV data rows, `job_runs` completed, `reporting.pipeline_runs` completed, zero processing locks. ETL extracted zero rows because none of the day's events match its supported business KPI event types.
+- Production cron is documented but not installed from this Windows environment. Operator deployment remains required.
+
 ## Validation and working practices
 
 - Website and backoffice have local validation commands: `npm run typecheck` and `npm run build`.
 - Memory updates remain mandatory when architecture, milestone output, or workflow interpretation changes.
 - Git hygiene from earlier GH001 issue remains relevant: generated artifacts (`node_modules`, `.next`, `out`) must stay untracked.
+
+## Sales model evaluation (ETM)
+
+- `scripts/train_sales_forecast.py` now performs an end-to-end regression evaluation for `revenue_eur` from consolidated TrackFlow rows. The 8-year/2-year split is anchored to the original series (2016-01–2023-12 vs 2024-01–2025-12); lag warm-up means 84 training feature rows and 24 holdout rows.
+- Features are one-step-ahead and causal (past-only revenue, shipments, revenue-per-shipment lags and shifted rolling means, plus calendar/seasonality features). Five-fold expanding-window TimeSeriesSplit is used without shuffling; models are fit only on each fold's training prefix. Validation can use prior observed months, consistent with rolling monthly forecasts.
+- `data/eval/evaluation_report.md` records train/validation MAE and RMSE, CV mean ± sample SD, explicit diagnosis, concrete action, business metric rationale, and MSE/Gini/K2 holdout measures. A country operation-mix PSI is unavailable from consolidated-only data and is not fabricated. Learning curve and holdout charts plus JSON/CSV metric artifacts are generated by rerunning the script.
+- `scikit-learn` and `matplotlib` are declared in `pyproject.toml` and `uv.lock` for reproducibility.
+
+## Milestone 7 � RAG & Knowledge Base (tech context)
+
+- Qdrant vector search + OpenAI embeddings/generation for the TrackFlow knowledge assistant.
+- `data/process/rag.py` handles chunking/embedding/ingestion; `data/pipelines/rag.py` handles retrieval/generation/query orchestration. Both import `OpenAI` at module level so tests can patch `data.process.rag.OpenAI` / `data.pipelines.rag.OpenAI`.
+- Env vars: `QDRANT_URL`, `QDRANT_API_KEY`, `OPENAI_API_KEY`, `OPENAI_BASE_URL`. Collection `trackflow_docs` (dim 1536, model `text-embedding-3-small`). Generation model `gpt-4o-mini`.
+- Chunking strategy: fixed-size overlapping chunks (see `docs/rag/rag-design.md`); `min_score` filter on retrieval.
+- API: `POST /knowledge/query` in `services/api/routes/knowledge.py` (registered in `services/api/main.py`). UI: `uis/rag-query/index.html`.
+- Tests: `tests/pipelines/test_rag.py` (11 tests) use a `FakeScoredPoint` helper and mocked OpenAI/Qdrant � no live external services required.
+- External service assumption: a running Qdrant instance and valid OpenAI key are required for `setup()`/live queries; unit tests do not touch these.

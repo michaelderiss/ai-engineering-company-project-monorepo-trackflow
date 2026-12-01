@@ -143,7 +143,7 @@ class SupplierCreate(BaseModel):
             raise ValueError(f"Invalid categories: {', '.join(invalid)}")
         return categories
 
-    @root_validator
+    @root_validator(skip_on_failure=True)
     def validate_currency_by_country(cls, values: dict) -> dict:
         country = values.get("country")
         currency = values.get("currency")

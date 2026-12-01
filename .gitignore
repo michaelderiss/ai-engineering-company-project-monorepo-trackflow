@@ -12,3 +12,6 @@ __pycache__/
 *.pyc
 services/api/data/
 uv.lock
+
+# RFP intake runtime uploads (Milestone 9)
+data/raw/rfp_intake/
