@@ -33,6 +33,14 @@
     `tests/test_rfp_response_api.py`.
 - Open business input: the on-time SLA % is not in the KB. It defaults to 95
   (`RFP_ONTIME_SLA_PCT`) and the owners/Miguel Torres must confirm it.
+- Review follow-ups (same branch):
+  - Added the KB client rate card
+    (`docs/company-knowledge-base/trackflow-client-rate-card.en.md`, approved
+    by the user). Last-mile and returns sections now quote real list prices.
+  - Each section has its own volume discount tiers (pallets, shipments or
+    returns).
+  - `generators/reviser.py` fixes failed drafts from the `EvaluationResult`
+    without an LLM.
 - Pending: open the Part 2 PR and request tech-lead review.
 
 ## Milestone 9 Part 1 — RFP intake & routing (feature/rfp-intake)

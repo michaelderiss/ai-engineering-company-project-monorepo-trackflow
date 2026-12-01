@@ -72,7 +72,9 @@ def generate_node(state: SectionState, config: RunnableConfig) -> dict[str, Any]
     _emit(config, ctx["department_id"], "drafting", {"iteration": iteration})
     previous = state.get("evaluation")
     feedback = previous["feedback_for_generator"] if previous and not previous["overall_pass"] else None
-    result = generators.GENERATORS[ctx["department_id"]](ctx, feedback=feedback, previous_draft=state.get("draft"))
+    result = generators.GENERATORS[ctx["department_id"]](
+        ctx, feedback=feedback, previous_draft=state.get("draft"), evaluation=previous if feedback else None
+    )
     _emit(config, ctx["department_id"], "under_evaluation", {"iteration": iteration, "draft": result["content"]})
     return {"iteration": iteration, "draft": result["content"], "generator_method": result["method"]}
 
@@ -178,7 +180,7 @@ def build_contexts(handoff: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[
             "source_extracts": list(entry.get("source_extracts") or []),
             "active_departments": active,
             "owns_sla": obligations["sla_owner"] == department.department_id,
-            "owns_discount_table": obligations["discount_table_owner"] == department.department_id,
+            "owns_discount_table": True,
         })
     return contexts, obligations
 

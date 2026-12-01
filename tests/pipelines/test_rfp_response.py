@@ -18,7 +18,7 @@ from data.pipelines.rfp_response.evaluators import (
     evaluate_readability,
     evaluate_relevance,
 )
-from data.pipelines.rfp_response.generators import lastmile, reverse, warehouse
+from data.pipelines.rfp_response.generators import common, lastmile, reverse, reviser, warehouse
 from data.pipelines.rfp_response.graph import build_contexts, run_response
 from data.pipelines.rfp_response.guidelines import compliance_context
 
@@ -77,8 +77,20 @@ def test_lastmile_generator_lists_carriers_without_their_negotiated_rates(handof
     assert "UPS Ground" in content and "FedEx Ground" in content
     assert "Laser Ship" not in content  # suspended carrier
     assert not any(rate in content for rate in ("$7.45", "$7.90", "$6.10", "$14.20"))
+    # Client list prices and shipment-based tiers come from the client rate card.
+    assert "| Standard | 2–4 business days | Continental USA | $9.50 |" in content
+    assert "| Monthly volume (shipments) |" in content and "5,000–9,999 | 3% off list price" in content
     assert "USD for about 5,000 orders per month" in content
     assert "November 15th through January 10th" in content
+    assert _evaluate(content, ctx)["overall_pass"] is True
+
+
+def test_reverse_generator_prices_returns_in_eur_with_return_tiers(handoffs):
+    ctx = _ctx(handoffs[1], "reverse")
+    content = reverse.generate(ctx)["content"]
+    assert "| Returns processing | €7.55 |" in content
+    assert "| Monthly volume (returns) |" in content
+    assert "pallets" not in content
     assert _evaluate(content, ctx)["overall_pass"] is True
 
 
@@ -134,7 +146,7 @@ def test_compliance_fails_on_wrong_currency_for_client_country():
 def test_failed_section_goes_back_to_its_generator_with_feedback(handoffs, monkeypatch):
     received: list[str | None] = []
 
-    def flaky(ctx, feedback=None, previous_draft=None):
+    def flaky(ctx, feedback=None, previous_draft=None, evaluation=None):
         received.append(feedback)
         content = warehouse.template(ctx)
         if feedback is None:
@@ -152,7 +164,7 @@ def test_failed_section_goes_back_to_its_generator_with_feedback(handoffs, monke
 def test_iteration_limit_ships_last_draft_as_needs_human_review(handoffs, monkeypatch):
     calls = []
 
-    def always_bad(ctx, feedback=None, previous_draft=None):
+    def always_bad(ctx, feedback=None, previous_draft=None, evaluation=None):
         calls.append(1)
         return {"content": "Returns handled in 24 hours.", "method": "test"}
 
@@ -170,6 +182,34 @@ def test_iteration_limit_ships_last_draft_as_needs_human_review(handoffs, monkey
     handoff = state["approval_handoff"]
     assert handoff["provisional_sections"] == ["reverse"]
     assert [s["department_id"] for s in handoff["sections"]] == ["warehouse", "reverse"]
+
+
+def test_generator_revises_a_bad_draft_from_feedback_without_an_llm(handoffs, monkeypatch):
+    """First draft (as an LLM might write it) breaks §5; the generator's reviser fixes it from the EvaluationResult."""
+    bad = (
+        "## Last Mile and Carrier Management\n"
+        "We ship with UPS Ground at $7.45 per shipment and FedEx Ground at $7.90.\n"
+        "Returns are processed within 24 hours.\n"
+    )
+    monkeypatch.setattr(common, "llm_draft", lambda ctx, feedback, prev: None if feedback else bad)
+    state = run_response(handoffs[2], iteration_limit=3)
+    section = next(s for s in state["sections"] if s["department_id"] == "lastmile")
+    assert [h["generator_method"] for h in section["history"]] == ["llm", "revision"]
+    first_feedback = section["history"][0]["feedback_for_generator"]
+    assert "[brief-no-carrier-rates]" in first_feedback and "[brief-returns-min-48h]" in first_feedback
+    assert section["section_status"] == "passed"
+    revised = section["draft_content"]
+    assert "$7.45" not in revised and "24 hours" not in revised
+    assert "$9.50" in revised and "95% on-time" in revised
+
+
+def test_reviser_cannot_invent_missing_client_country(handoffs):
+    """Unfixable data gaps survive revision, so the loop ends in needs_human_review."""
+    ctx = {**_ctx(handoffs[2], "lastmile"), "country": None, "currency": None}
+    draft = lastmile.template(ctx)
+    evaluation = _evaluate(draft, ctx)
+    revised = reviser.revise(draft, evaluation, ctx, lastmile)
+    assert _evaluate(revised, ctx)["compliance"]["violations"][0]["rule_id"] == "brief-currency-by-country"
 
 
 def test_response_graph_rejects_unknown_handoff_contract():

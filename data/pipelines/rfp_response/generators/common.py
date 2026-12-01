@@ -47,19 +47,19 @@ def volume_phrase(ctx: dict[str, Any]) -> str | None:
     return f"{volume:,} orders per month" if isinstance(volume, int) else None
 
 
-def discount_tier_table() -> list[str]:
-    rows = knowledge.discount_tiers()
+def discount_tier_table(rows: list[dict[str, str]], volume_column: str, unit: str) -> list[str]:
+    """Volume discount tiers for one department's pricing (BRIEFING §5.4)."""
     lines = [
         "### Volume discount tiers",
         "",
-        "| Monthly volume | Discount | Conditions |",
+        f"| Monthly volume ({unit}) | Discount | Conditions |",
         "|---|---|---|",
     ]
     for row in rows:
         conditions = row.get("Notes", "")
         if "approval" in conditions.lower():
             conditions = f"Requires approval from {COMMERCIAL_DIRECTOR['name']} ({COMMERCIAL_DIRECTOR['role']})"
-        lines.append(f"| {row['Monthly Pallet Volume']} | {row['Discount']} | {conditions} |")
+        lines.append(f"| {row[volume_column]} | {row['Discount']} | {conditions} |")
     lines += [
         "",
         f"Any discount above 10% needs approval from {COMMERCIAL_DIRECTOR['name']}, our Commercial Director.",
@@ -91,7 +91,9 @@ def kb_brief(ctx: dict[str, Any]) -> str:
     facts: dict[str, Any] = {
         "ontime_sla_pct": ontime_sla_pct(),
         "high_demand_period": knowledge.high_demand_period(),
-        "discount_tiers": knowledge.discount_tiers(),
+        "storage_discount_tiers": knowledge.discount_tiers(),
+        "shipment_discount_tiers": knowledge.shipment_discount_tiers(),
+        "return_discount_tiers": knowledge.return_discount_tiers(),
         "returns": knowledge.returns_terms(),
     }
     if country:
@@ -100,6 +102,8 @@ def kb_brief(ctx: dict[str, Any]) -> str:
                 "storage_rates": knowledge.storage_rates(country),
                 "handling_fees": knowledge.handling_fees(country),
                 "delivery_windows": knowledge.delivery_windows(country),
+                "client_price_per_shipment": knowledge.shipment_prices(country),
+                "client_price_per_return": knowledge.return_prices(country),
                 "carriers": [{"name": c["name"], "zone": c["zone"]} for c in knowledge.carriers(country)],
             }
         )
@@ -108,11 +112,9 @@ def kb_brief(ctx: dict[str, Any]) -> str:
 
 def llm_draft(ctx: dict[str, Any], feedback: str | None, previous_draft: str | None) -> str | None:
     rules = "\n".join(f"- [{rule.rule_id}] {rule.description}" for rule in RULES)
-    obligations = []
+    obligations = ["this section must include its volume discount tier table"]
     if ctx.get("owns_sla"):
         obligations.append("this section must state the on-time delivery SLA (%)")
-    if ctx.get("owns_discount_table"):
-        obligations.append("this section must include the volume discount tier table")
     system = (
         f"You draft the {ctx['department_name']} section of a TrackFlow pricing proposal "
         f"(owner {ctx['owner']}). Write markdown starting with '## {ctx['department_name']}'. "
@@ -136,11 +138,24 @@ def llm_draft(ctx: dict[str, Any], feedback: str | None, previous_draft: str | N
     return content.strip() if isinstance(content, str) and content.strip() else None
 
 
-def generate_with(template, ctx: dict[str, Any], feedback: str | None, previous_draft: str | None) -> dict[str, Any]:
+def generate_with(
+    department,
+    ctx: dict[str, Any],
+    feedback: str | None,
+    previous_draft: str | None,
+    evaluation: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """First draft: LLM, else KB template. Retry: LLM rewrite, else deterministic revision.
+
+    The revision patches exactly what the evaluator reported (see ``reviser``),
+    so the loop converges without an LLM. Problems a generator cannot fix
+    (e.g. no client country → no currency) survive and end in needs_human_review.
+    """
     drafted = llm_draft(ctx, feedback, previous_draft)
     if drafted:
         return {"content": drafted, "method": "llm"}
-    # Templates are built from the KB and already address each rule, so a retry
-    # only differs when the input changed. Data that is still missing (e.g. no
-    # client country) keeps failing, which leads to needs_human_review.
-    return {"content": template(ctx), "method": "template"}
+    if feedback and previous_draft and evaluation:
+        from data.pipelines.rfp_response.generators.reviser import revise
+
+        return {"content": revise(previous_draft, evaluation, ctx, department), "method": "revision"}
+    return {"content": department.template(ctx), "method": "template"}

@@ -197,12 +197,11 @@ RULES: tuple[Rule, ...] = (
 )
 
 
-def proposal_obligations(active: list[str]) -> dict[str, str | None]:
-    """Which active section carries the proposal-level rules (§5.2 SLA, §5.4 discount table)."""
+def proposal_obligations(active: list[str]) -> dict[str, Any]:
+    """§5.2 SLA % is stated once (lastmile, else first active section); §5.4 tiers are in every section."""
     ordered = [d for d in SECTION_ORDER if d in active]
     sla_owner = "lastmile" if "lastmile" in ordered else (ordered[0] if ordered else None)
-    discount_owner = "warehouse" if "warehouse" in ordered else (ordered[0] if ordered else None)
-    return {"sla_owner": sla_owner, "discount_table_owner": discount_owner}
+    return {"sla_owner": sla_owner, "discount_table_sections": ordered}
 
 
 def compliance_context(context: dict[str, Any]) -> dict[str, Any]:
@@ -211,6 +210,6 @@ def compliance_context(context: dict[str, Any]) -> dict[str, Any]:
         "department_id": context["department_id"],
         "currency": COUNTRY_CURRENCY.get(country) if country else None,
         "owns_sla": context.get("owns_sla", False),
-        "owns_discount_table": context.get("owns_discount_table", False),
+        "owns_discount_table": context.get("owns_discount_table", True),
         "carrier_names": knowledge.carrier_names(),
     }

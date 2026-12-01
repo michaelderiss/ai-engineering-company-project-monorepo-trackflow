@@ -2,6 +2,7 @@
 
 Source: ``docs/company-knowledge-base/*.en.md`` (the same documents the RAG
 index is built from). Read directly so drafting works without Qdrant.
+Client list prices for last mile and returns come from the client rate card.
 Carrier *rates* in the coverage file are negotiated rates: this module only
 exposes carrier names/zones, so generators can never leak them (BRIEFING §5).
 """
@@ -19,6 +20,9 @@ STORAGE = "trackflow-storage-pricing.en.md"
 SLA = "trackflow-sla-delivery.en.md"
 RETURNS = "trackflow-returns-policy.en.md"
 CARRIERS = "trackflow-carrier-coverage.en.md"
+RATE_CARD = "trackflow-client-rate-card.en.md"
+
+RATE_CARD_COUNTRY = {"US": "United States (USD)", "ES": "Spain (EUR)"}
 
 WAREHOUSE_HEADING = {"US": "Los Angeles (LA) Warehouse", "ES": "Zaragoza (ZGZ) Warehouse"}
 SLA_HEADING = {"US": "United States (Los Angeles operations)", "ES": "Spain (Zaragoza operations)"}
@@ -86,6 +90,23 @@ def handling_fees(country: str) -> list[tuple[str, str]]:
 
 def discount_tiers() -> list[dict[str, str]]:
     return table_after(read(STORAGE), "Tiered Volume Pricing")
+
+
+def shipment_prices(country: str) -> list[dict[str, str]]:
+    """Client list prices per shipment (final cost to the client, not carrier rates)."""
+    return table_after(read(RATE_CARD), f"Last Mile — {RATE_CARD_COUNTRY[country]}")
+
+
+def return_prices(country: str) -> list[dict[str, str]]:
+    return table_after(read(RATE_CARD), f"Returns — {RATE_CARD_COUNTRY[country]}")
+
+
+def shipment_discount_tiers() -> list[dict[str, str]]:
+    return table_after(read(RATE_CARD), "Last Mile Volume Discounts")
+
+
+def return_discount_tiers() -> list[dict[str, str]]:
+    return table_after(read(RATE_CARD), "Returns Volume Discounts")
 
 
 def storage_terms() -> dict[str, str]:

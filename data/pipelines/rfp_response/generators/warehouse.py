@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 from data.pipelines.rfp_intake.departments import COUNTRY_WAREHOUSE
@@ -9,11 +10,47 @@ from data.pipelines.rfp_response import knowledge
 from data.pipelines.rfp_response.generators import common
 
 DEPARTMENT_ID = "warehouse"
+SLA_SCOPE = "handover of orders to the client's carrier on the agreed dispatch day"
 RECOMMENDED_STORAGE = {
     "cosmetics": "Climate-controlled",
     "electronics": "High-value / secure storage",
     "fashion": "Standard pallet racking",
 }
+
+
+def pricing_block(ctx: dict[str, Any]) -> list[str]:
+    country = ctx.get("country")
+    lines = ["### Storage and handling pricing", ""]
+    if not country:
+        return lines + [
+            "Storage and handling rates depend on the warehouse site and its currency.",
+            "They will be added once the client country is confirmed.",
+            "",
+        ]
+    recommended = RECOMMENDED_STORAGE.get(ctx.get("industry") or "", "Standard pallet racking")
+    lines += [
+        f"Prices are quoted in {ctx['currency']}, per pallet position per month (cost per pallet).",
+        f"We recommend {recommended.lower()} for this catalogue.",
+        "",
+        f"| Storage type | Rate per pallet per month ({ctx['currency']}) | Notes |",
+        "|---|---|---|",
+    ]
+    for row in knowledge.storage_rates(country):
+        marker = " (recommended)" if row["Storage Type"] == recommended else ""
+        lines.append(f"| {row['Storage Type']}{marker} | {row['Rate per Pallet/Month']} | {row['Notes']} |")
+    lines += ["", f"| Handling service | Fee ({ctx['currency']}) |", "|---|---|"]
+    lines += [f"| {service} | {fee} |" for service, fee in knowledge.handling_fees(country)]
+    terms = knowledge.storage_terms()
+    return lines + [
+        "",
+        f"Each pallet position has a minimum term of {terms['minimum_commitment']}.",
+        "The monthly storage fee is pallet positions × monthly rate × (1 − discount).",
+        "",
+    ]
+
+
+def tier_table(ctx: dict[str, Any]) -> list[str]:
+    return common.discount_tier_table(knowledge.discount_tiers(), "Monthly Pallet Volume", "pallets")
 
 
 def template(ctx: dict[str, Any]) -> str:
@@ -33,38 +70,8 @@ def template(ctx: dict[str, Any]) -> str:
     if not sku_count and not volume:
         scope.append("Storage capacity will be sized once the client shares its catalogue and stock figures.")
     lines += ["### Scope and storage capacity", "", " ".join(scope), ""]
-
-    lines += ["### Storage and handling pricing", ""]
-    if country:
-        recommended = RECOMMENDED_STORAGE.get(ctx.get("industry") or "", "Standard pallet racking")
-        lines += [
-            f"Prices are quoted in {ctx['currency']}, per pallet position per month (cost per pallet).",
-            f"We recommend {recommended.lower()} for this catalogue.",
-            "",
-            f"| Storage type | Rate per pallet per month ({ctx['currency']}) | Notes |",
-            "|---|---|---|",
-        ]
-        for row in knowledge.storage_rates(country):
-            marker = " (recommended)" if row["Storage Type"] == recommended else ""
-            lines.append(f"| {row['Storage Type']}{marker} | {row['Rate per Pallet/Month']} | {row['Notes']} |")
-        lines += ["", f"| Handling service | Fee ({ctx['currency']}) |", "|---|---|"]
-        lines += [f"| {service} | {fee} |" for service, fee in knowledge.handling_fees(country)]
-        terms = knowledge.storage_terms()
-        lines += [
-            "",
-            f"Each pallet position has a minimum term of {terms['minimum_commitment']}.",
-            "The monthly storage fee is pallet positions × monthly rate × (1 − discount).",
-            "",
-        ]
-    else:
-        lines += [
-            "Storage and handling rates depend on the warehouse site and its currency.",
-            "They will be added once the client country is confirmed.",
-            "",
-        ]
-
-    if ctx.get("owns_discount_table"):
-        lines += common.discount_tier_table()
+    lines += pricing_block(ctx)
+    lines += tier_table(ctx)
 
     integration = " including the ERP/API integration the client requires" if facts.get("integration_required") else ""
     onboarding = [f"Ana Whitfield will confirm the onboarding time to go live{integration}."]
@@ -76,13 +83,10 @@ def template(ctx: dict[str, Any]) -> str:
     lines += ["### Onboarding", "", " ".join(onboarding), ""]
 
     if ctx.get("owns_sla"):
-        lines += ["### Service levels", ""]
-        lines += common.ontime_commitment(ctx, "handover of orders to the client's carrier on the agreed dispatch day")
-        lines.append("")
-
+        lines += ["### Service levels", ""] + common.ontime_commitment(ctx, SLA_SCOPE) + [""]
     lines += common.pending_block(ctx)
     return "\n".join(lines).strip() + "\n"
 
 
-def generate(ctx: dict[str, Any], feedback: str | None = None, previous_draft: str | None = None) -> dict[str, Any]:
-    return common.generate_with(template, ctx, feedback, previous_draft)
+def generate(ctx, feedback=None, previous_draft=None, evaluation=None) -> dict[str, Any]:
+    return common.generate_with(sys.modules[__name__], ctx, feedback, previous_draft, evaluation)

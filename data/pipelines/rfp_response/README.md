@@ -15,6 +15,7 @@ prepare (Part 1 handoff → per-department contexts)
 | Piece | Module |
 | --- | --- |
 | Generator agents (one per department) | `generators/warehouse.py` (Ana Whitfield), `generators/lastmile.py` (Carlos Vega), `generators/reverse.py` (Sofía Ramos) |
+| Reviser (shared by the generators on retries) | `generators/reviser.py`: patches a failed draft based on its `EvaluationResult` |
 | Evaluator agents | `evaluators.py`: readability (py-readability-metrics), relevance (Part 1 `key_aspects` / `open_questions` coverage), compliance (rules) |
 | Company guidelines | `guidelines.py`: BRIEFING §5 rules plus three policy rules from the knowledge base (KB) |
 | Policy and pricing source | `knowledge.py`: reads `docs/company-knowledge-base/*.en.md` |
@@ -33,17 +34,22 @@ When `RFP_AUTO_DRAFT` is on (the default), uploads chain into Part 2 automatical
 | `brief-currency-by-country` | BRIEFING §5.1 | Prices are in USD for the US and EUR for Spain, based on `client_country`. No other currency appears. |
 | `brief-ontime-sla-pct` | BRIEFING §5.2 | The section that owns the SLA states the on-time delivery SLA as a %. |
 | `brief-returns-min-48h` | BRIEFING §5.3 | No returns processing promise under 48 hours. |
-| `brief-volume-discount-table` | BRIEFING §5.4 | The section that owns the discount table includes a volume discount tier table. |
+| `brief-volume-discount-table` | BRIEFING §5.4 | Every section includes a volume discount tier table. |
 | `brief-no-carrier-rates` | BRIEFING §5.5 | No price appears next to a carrier name. |
 | `kb-discount-approval` | KB storage pricing | Any discount above 10% names Miguel Torres's approval. |
 | `kb-seasonal-sla-exception` | KB delivery SLA | Last-mile SLAs cite the high-demand exception (Nov 15 – Jan 10). |
 | `kb-international-returns-manual` | KB returns policy | International returns are never described as "automatic". |
 
-Some rules apply to the whole proposal: §5.2 (SLA %) and §5.4 (discount table). Each is checked in exactly one active section, so it appears once:
-- **SLA %:** owned by `lastmile` when it is in scope. Otherwise `warehouse` owns it, and the commitment covers on-time handover to the client's carrier.
-- **Discount table:** owned by `warehouse` when it is in scope, otherwise by the first active section.
+§5.2 (SLA %) is stated once per proposal. It goes in `lastmile` when that department is in scope. Otherwise `warehouse` states it, and the commitment covers on-time handover to the client's carrier. §5.4 (discount tiers) applies to every section, and each section uses tiers for its own unit:
+- **Warehouse:** pallets, from the KB storage pricing.
+- **Last mile:** shipments, from the client rate card.
+- **Reverse:** returns, from the client rate card.
 
-The SLA % is not in the KB. It is a commercial parameter set with `RFP_ONTIME_SLA_PCT` (default `95`), and the department owner confirms it in Part 3. The KB's only discount table is the pallet-based storage tier table. When `warehouse` is not in scope, another section shows that same table.
+**Prices** come from the knowledge base:
+- **Storage:** `trackflow-storage-pricing.en.md`.
+- **Shipping and returns:** `trackflow-client-rate-card.en.md`. These are final list prices for clients, about the primary carrier or partner cost plus 20%. The commercial team approved them for this milestone. The rate card never names carriers or their costs.
+
+The SLA % is not in the KB. It is a commercial parameter set with `RFP_ONTIME_SLA_PCT` (default `95`), and the department owner confirms it in Part 3.
 
 ## EvaluationResult (persisted per iteration)
 
@@ -100,8 +106,14 @@ The handoff also lists `provisional_sections` and the `proposal_obligations`, an
   - Compliance gets the text plus the currency and the obligations that section owns.
 - **Parallel writes:** each evaluator writes to its own state key (`readability`, `relevance`, `compliance`), and `judge` waits for all three in the same superstep. Department loops are separate `Send` branches that only append to the reducer list `sections`. In the database, each event updates one section row. The ticket status is then recomputed from all section rows in the same transaction.
 - **How Sales sees provisional drafts:** the ticket status becomes `needs_human_review`, and the approval handoff lists `provisional_sections`. In the UI, each section is marked "Provisional draft … must review it", with its last `EvaluationResult` and every attempt's feedback.
-- **Feedback quality:** feedback is built from the violated rule (id, message, fix, evidence), the Part 1 aspect that was not covered (including the missing figures), and the readability numbers. It is never a general opinion. With `OPENAI_API_KEY` set, the LLM generator receives its previous draft and this feedback.
-  - Without a key, the templates are built from the KB and normally pass on the first attempt.
-  - When required data is missing, such as an unknown client country, they cannot pass. Those sections end in `needs_human_review` instead of looping forever.
+- **Feedback quality:** feedback is built from the violated rule (id, message, fix, evidence), the Part 1 aspect that was not covered (including the missing figures), and the readability numbers. It is never a general opinion. On a retry, the generator gets this feedback, its previous draft and the structured `EvaluationResult`:
+  - **With `OPENAI_API_KEY` set:** the LLM rewrites the draft using the feedback.
+  - **Otherwise (or when the LLM call fails):** `reviser.py` fixes the draft directly:
+    1. It removes the exact lines the rule flags: carrier rates, returns under 48 h, wrong currency, "automatic" international returns.
+    2. It fills any uncovered RFP aspect with the department's real KB block that matches it best (pricing table, carriers, SLA).
+    3. It re-runs the rules and adds only what is still missing (tier table, SLA %, seasonal exception, approval note).
+    4. It splits long sentences.
+
+  In testing, a draft that leaked carrier rates and promised 24-hour returns passed on iteration 2 with no LLM. Gaps that need data the generator doesn't have, such as an unknown client country, cannot be fixed. Those sections end in `needs_human_review` instead of looping forever.
 - **Knowledge base:** drafts use real rate cards, delivery windows and returns timings. `knowledge.py` never returns carrier rates, so a generator cannot leak them.
 - **Crashes:** if a job fails, the ticket keeps its Part 2 status with `stage = failed` and the error, and `ready_for_approval` stays false. Retry with `POST …/draft`. At startup, Part 2 jobs that were interrupted are marked failed.

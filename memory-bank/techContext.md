@@ -11,11 +11,16 @@
     conflict.
   - Input contract is `trackflow.rfp_intake.handoff/v1`. Output contract is
     `trackflow.rfp_response.approval_handoff/v1`.
-- Generators are separate modules under `generators/`. They use the LLM when
-  `OPENAI_API_KEY` is set (the retry prompt includes the previous draft and the
-  feedback). Otherwise they use KB-grounded templates. `knowledge.py` parses
-  `docs/company-knowledge-base/*.en.md` directly (no Qdrant needed) and never
-  returns carrier rates.
+- Generators are separate modules under `generators/`. Each exposes
+  `template`, `pricing_block`, `tier_table` and `SLA_SCOPE`.
+  - First draft: the LLM when `OPENAI_API_KEY` is set, otherwise the KB
+    template.
+  - Retry: an LLM rewrite, otherwise `reviser.revise(previous_draft,
+    evaluation, ctx, department)`. The reviser re-uses the guideline checks
+    line by line and inserts the best-matching KB template block.
+  - `knowledge.py` parses `docs/company-knowledge-base/*.en.md` directly (no
+    Qdrant needed), including the client rate card (shipment/return list
+    prices and tiers). It never returns carrier rates.
 - `guidelines.py` rule ids:
   - `brief-currency-by-country`
   - `brief-ontime-sla-pct`
@@ -26,8 +31,8 @@
   - `kb-seasonal-sla-exception`
   - `kb-international-returns-manual`
 
-  The proposal-level rules (§5.2 SLA %, §5.4 discount table) are each owned by
-  one active section (`proposal_obligations`).
+  The proposal-level §5.2 SLA % is owned by one active section
+  (`proposal_obligations`). The §5.4 tier table is required in every section.
 - Ticket status is derived from the section rows on every event:
   - `drafting` while any section is pending, drafting or revising; otherwise
     `under_evaluation`.
