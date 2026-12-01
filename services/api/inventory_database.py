@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Generator
 
 from dotenv import load_dotenv
-from sqlalchemy import Engine, event, func, select
+from sqlalchemy import Engine, event, func, inspect, select, text
 from sqlmodel import Session, SQLModel, create_engine
 
 from services.api.inventory_models import SKU, StockEntry, StockExit
@@ -208,8 +208,19 @@ def seed_inventory_data() -> dict[str, int]:
     return inserted
 
 
+def _add_missing_inventory_columns() -> None:
+    """Databases created before Milestone 5.2 lack ``minimum_stock``; create_all() never alters tables."""
+    existing = {column["name"] for column in inspect(engine).get_columns("inventory_skus")}
+    if "minimum_stock" not in existing:
+        with engine.begin() as connection:
+            connection.execute(
+                text("ALTER TABLE inventory_skus ADD COLUMN minimum_stock INTEGER NOT NULL DEFAULT 0")
+            )
+
+
 def initialize_inventory_database() -> dict[str, int]:
     SQLModel.metadata.create_all(engine)
+    _add_missing_inventory_columns()
     return seed_inventory_data()
 
 

@@ -30,7 +30,7 @@ def process_drafting(ticket_id: str, *, redraft: bool = False) -> str | None:
     last = {"stage": "drafting"}
 
     def on_event(department_id: str, event: str, data: dict) -> None:
-        last["stage"] = f"{department_id}: {event} (iteration {data.get('iteration')})"
+        last["stage"] = f"{department_id}: {event} #{data.get('iteration')}"
         rfp_store.record_section_event(ticket_id, department_id, event, data)
 
     try:

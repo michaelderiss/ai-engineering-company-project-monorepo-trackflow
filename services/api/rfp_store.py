@@ -71,6 +71,12 @@ def is_running(ticket: RfpTicket) -> bool:
     return ticket.stage not in RESTING_STAGES
 
 
+def _fit(value: str, model: type, column: str) -> str:
+    """Clamp text to the column length (PostgreSQL enforces VARCHAR(n); SQLite does not)."""
+    length = model.__table__.c[column].type.length
+    return value[:length] if length else value
+
+
 def create_ticket(
     *, ticket_id: str, rfp_id: str, original_filename: str, raw_pdf_path: str, created_by: str | None
 ) -> RfpTicket:
@@ -140,7 +146,7 @@ def mark_stage(ticket_id: str, stage: str) -> None:
         ticket = session.get(RfpTicket, ticket_id)
         if ticket is None:
             return
-        ticket.stage = stage
+        ticket.stage = _fit(stage, RfpTicket, "stage")
         ticket.updated_at = utc_now()
         session.add(ticket)
         session.commit()
@@ -346,7 +352,7 @@ def record_section_event(ticket_id: str, department_id: str, event: str, data: d
                     ticket_id=ticket_id,
                     department_id=department_id,
                     iteration=iteration,
-                    generator_method=data.get("generator_method", "template"),
+                    generator_method=_fit(data.get("generator_method", "template"), RfpSectionEvaluation, "generator_method"),
                     draft_content=data["draft"],
                     evaluation_result=data["evaluation"],
                     overall_pass=bool(data["evaluation"].get("overall_pass")),
@@ -361,7 +367,7 @@ def record_section_event(ticket_id: str, department_id: str, event: str, data: d
             ).all()
         ]
         ticket.status = "drafting" if any(s in ACTIVE_SECTION_STATUSES for s in statuses) else "under_evaluation"
-        ticket.stage = f"{department_id}: {section.section_status.replace('_', ' ')} (iteration {iteration})"
+        ticket.stage = _fit(f"{department_id}: {section.section_status} #{iteration}", RfpTicket, "stage")
         ticket.updated_at = utc_now()
         session.add(ticket)
         session.commit()
