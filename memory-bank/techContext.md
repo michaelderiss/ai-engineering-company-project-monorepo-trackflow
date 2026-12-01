@@ -1,5 +1,47 @@
 # Technical Context
 
+## RFP response generation & evaluation (Milestone 9 Part 2)
+
+- `data/pipelines/rfp_response/graph.py` has two graphs:
+  - Outer graph: `prepare → Send section_loop × N → collect`.
+  - Section subgraph: `generate → readability ‖ relevance ‖ compliance →
+    judge`. The judge loops back to `generate` with
+    `feedback_for_generator`, or ends as `passed` / `needs_human_review`.
+  - Evaluators write to separate state keys, so parallel writes never
+    conflict.
+  - Input contract is `trackflow.rfp_intake.handoff/v1`. Output contract is
+    `trackflow.rfp_response.approval_handoff/v1`.
+- Generators are separate modules under `generators/`. They use the LLM when
+  `OPENAI_API_KEY` is set (the retry prompt includes the previous draft and the
+  feedback). Otherwise they use KB-grounded templates. `knowledge.py` parses
+  `docs/company-knowledge-base/*.en.md` directly (no Qdrant needed) and never
+  returns carrier rates.
+- `guidelines.py` rule ids:
+  - `brief-currency-by-country`
+  - `brief-ontime-sla-pct`
+  - `brief-returns-min-48h`
+  - `brief-volume-discount-table`
+  - `brief-no-carrier-rates`
+  - `kb-discount-approval`
+  - `kb-seasonal-sla-exception`
+  - `kb-international-returns-manual`
+
+  The proposal-level rules (§5.2 SLA %, §5.4 discount table) are each owned by
+  one active section (`proposal_obligations`).
+- Ticket status is derived from the section rows on every event:
+  - `drafting` while any section is pending, drafting or revising; otherwise
+    `under_evaluation`.
+  - Final status is `needs_human_review` if any section is provisional, else
+    `under_evaluation` with `stage=approval_handoff_ready`.
+  - Part 3 statuses are not used.
+  - `rfp_store.RESTING_STAGES` marks the stages where no job is running.
+    Reprocess and redraft return 409 while a job is running.
+- Env settings:
+  - `RFP_AUTO_DRAFT` (on)
+  - `RFP_MAX_ITERATIONS` (3)
+  - `RFP_ONTIME_SLA_PCT` (95)
+  - `RFP_READABILITY_MAX_GRADE` (14)
+
 ## RFP intake & routing (Milestone 9 Part 1)
 
 - Pipeline: `data/pipelines/rfp_intake/graph.py` is its own `StateGraph`:

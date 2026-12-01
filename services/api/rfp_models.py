@@ -2,8 +2,9 @@
 
 Stored on the same engine/database as inventory (``DATABASE_URL`` — Supabase
 PostgreSQL in deployed environments). Part 1 fills Ticket, RFP metadata and
-``DepartmentSection.key_aspects``; draft/evaluation/approval columns are
-created now so Parts 2 and 3 extend the same rows instead of migrating.
+``DepartmentSection.key_aspects``; Part 2 fills drafts, EvaluationResults
+(latest on the section, every iteration in ``rfp_section_evaluations``) and
+the approval handoff. Approval columns are for Part 3.
 """
 
 from __future__ import annotations
@@ -54,6 +55,9 @@ class RfpTicket(SQLModel, table=True):
     # Routing handoff to Part 2 (queue flag + contract payload).
     ready_for_drafting: bool = Field(default=False, index=True)
     handoff: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
+    # Part 2 → Part 3 handoff (drafts + EvaluationResults) and its queue flag.
+    ready_for_approval: bool = Field(default=False, index=True)
+    approval_handoff: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     created_by: str | None = Field(default=None, max_length=100)
     created_at: datetime = Field(default_factory=utc_now)
     updated_at: datetime = Field(default_factory=utc_now)
@@ -97,9 +101,28 @@ class RfpDepartmentSection(SQLModel, table=True):
     facts: dict[str, Any] = Field(default_factory=dict, sa_column=Column(JSON, nullable=False))
     source_extracts: list[str] = Field(default_factory=list, sa_column=Column(JSON, nullable=False))
     worker_method: str = Field(default="rules", max_length=16)
+    # Part 2: pending → drafting → under_evaluation → (revising →) passed | needs_human_review.
+    section_status: str = Field(default="pending", max_length=24)
+    iterations: int = Field(default=0, ge=0)
     # Parts 2 and 3.
     draft_content: str | None = Field(default=None, sa_column=Column(Text, nullable=True))
     evaluation_results: dict[str, Any] | None = Field(default=None, sa_column=Column(JSON, nullable=True))
     approval_status: str = Field(default="pending", max_length=24)
     approver: str | None = Field(default=None, max_length=80)
     approved_at: datetime | None = None
+
+
+class RfpSectionEvaluation(SQLModel, table=True):
+    """One row per generator-evaluator iteration: the draft and its EvaluationResult."""
+
+    __tablename__ = "rfp_section_evaluations"
+
+    id: int | None = Field(default=None, primary_key=True)
+    ticket_id: str = Field(foreign_key="rfp_tickets.ticket_id", max_length=32, index=True)
+    department_id: str = Field(max_length=16)
+    iteration: int = Field(ge=1)
+    generator_method: str = Field(default="template", max_length=16)
+    draft_content: str = Field(sa_column=Column(Text, nullable=False))
+    evaluation_result: dict[str, Any] = Field(sa_column=Column(JSON, nullable=False))
+    overall_pass: bool = False
+    created_at: datetime = Field(default_factory=utc_now)

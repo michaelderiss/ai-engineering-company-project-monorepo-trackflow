@@ -1,5 +1,40 @@
 # Progress
 
+## Milestone 9 Part 2 — RFP response generation & evaluation (feature/rfp-response-generation)
+
+- Added a dedicated LangGraph in `data/pipelines/rfp_response/`. It starts only
+  from Part 1's handoff (`claim_for_drafting`: `intake_complete` +
+  `ready_for_drafting`).
+- Departments run in parallel loops. Each loop has one generator per department
+  (warehouse/lastmile/reverse), three parallel evaluators (readability,
+  relevance, compliance) and a judge. The iteration limit is 3
+  (`RFP_MAX_ITERATIONS`). A section that runs out of iterations keeps its last
+  draft and `EvaluationResult` and is marked `needs_human_review`.
+- Compliance checks the five BRIEFING §5 rules plus three KB rules (discount
+  approval, seasonal SLA exception, international returns are manual).
+- Drafts use the real KB rate cards, delivery windows and returns timings.
+  Carrier rates are never exposed to the generators.
+- Persistence: section `section_status`/`iterations`, the latest
+  draft/evaluation on the section row, every iteration in
+  `rfp_section_evaluations`, and the ticket's `approval_handoff` +
+  `ready_for_approval` (Part 3 queue). Columns added since Part 1 are created at
+  startup.
+- API: uploads chain into Part 2 automatically (`RFP_AUTO_DRAFT`). New routes:
+  `POST /api/rfp/tickets/{id}/draft` and `GET .../approval-handoff`.
+  Backoffice `/rfp-intake` shows live Part 2 progress, the drafts, the
+  evaluations and a provisional banner. The CLI has `draft` and `run --draft`.
+- Verified through the UI:
+  - ModaViva: warehouse and reverse both passed on iteration 1 (EUR, SLA
+    stated in the warehouse section).
+  - Overridden carrier pitch: no client country, so the
+    `brief-currency-by-country` rule failed 3 times → `needs_human_review`,
+    and the section is still in the handoff.
+  - Tests: `tests/pipelines/test_rfp_response.py`,
+    `tests/test_rfp_response_api.py`.
+- Open business input: the on-time SLA % is not in the KB. It defaults to 95
+  (`RFP_ONTIME_SLA_PCT`) and the owners/Miguel Torres must confirm it.
+- Pending: open the Part 2 PR and request tech-lead review.
+
 ## Milestone 9 Part 1 — RFP intake & routing (feature/rfp-intake)
 
 - Added a dedicated LangGraph `data/pipelines/rfp_intake/`:

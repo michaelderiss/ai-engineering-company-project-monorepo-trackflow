@@ -2,12 +2,15 @@
 
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
+  draftRfpTicket,
   getRfpTicket,
   isPolling,
   listRfpTickets,
   reprocessRfpTicket,
+  RfpSection,
   RfpTicketDetail,
   RfpTicketSummary,
+  SectionAttempt,
   uploadRfp,
 } from "../../lib/rfp";
 
@@ -17,19 +20,93 @@ const STATUS_LABELS: Record<string, string> = {
   analyzing: "Analyzing",
   discarded: "Discarded",
   intake_complete: "Intake complete",
+  drafting: "Drafting",
+  under_evaluation: "Under evaluation",
+  needs_human_review: "Needs human review",
 };
+const PART2_STATUSES = ["drafting", "under_evaluation", "needs_human_review"];
 
-function statusText(ticket: Pick<RfpTicketSummary, "status" | "stage">): string {
+function statusText(ticket: Pick<RfpTicketSummary, "status" | "stage" | "running">): string {
   const label = STATUS_LABELS[ticket.status] ?? ticket.status;
-  if (ticket.status !== "analyzing") return label;
-  return ticket.stage === "failed" ? `${label} — failed` : `${label} — ${ticket.stage.replace(/_/g, " ")}`;
+  if (ticket.stage === "failed") return `${label} — failed`;
+  if (!ticket.running) return label;
+  return `${label} — ${ticket.stage.replace(/_/g, " ")}`;
 }
 
-function TicketDetail({ ticket, onRetry }: { ticket: RfpTicketDetail; onRetry: (override: boolean) => void }) {
+function SectionDraft({ section, attempts, limit }: { section: RfpSection; attempts: SectionAttempt[]; limit?: number }) {
+  const evaluation = section.evaluation_results;
+  const provisional = section.section_status === "needs_human_review";
+  return (
+    <article className="panel">
+      <h4>
+        {section.department_name} — {section.owner} · {section.section_status.replace(/_/g, " ")}
+        {section.iterations > 0 && ` · iteration ${section.iterations}${limit ? `/${limit}` : ""}`}
+      </h4>
+      {provisional && (
+        <p className="error" role="alert">
+          Provisional draft: it did not pass evaluation within the iteration limit. {section.owner} must review it
+          before it is sent.
+        </p>
+      )}
+      {evaluation && (
+        <ul>
+          <li>
+            Readability: {evaluation.readability.pass ? "pass" : "fail"} (Flesch-Kincaid grade {evaluation.readability.score ?? "n/a"}, max{" "}
+            {evaluation.readability.details.max_grade})
+            {evaluation.readability.details.problems.map((problem) => ` — ${problem}`)}
+          </li>
+          <li>
+            Relevance: {evaluation.relevance.pass ? "pass" : "fail"}
+            {evaluation.relevance.missing_aspects.length > 0 && ` — missing: ${evaluation.relevance.missing_aspects.join("; ")}`}
+          </li>
+          <li>
+            Compliance: {evaluation.compliance.pass ? "pass" : "fail"} ({evaluation.compliance.rule_ids.length} rules checked)
+            {evaluation.compliance.violations.map((v) => (
+              <div key={v.rule_id + v.evidence}>
+                [{v.rule_id}] {v.message}
+              </div>
+            ))}
+          </li>
+        </ul>
+      )}
+      {section.draft_content && (
+        <details open={provisional}>
+          <summary>Draft section</summary>
+          <pre style={{ whiteSpace: "pre-wrap" }}>{section.draft_content}</pre>
+        </details>
+      )}
+      {attempts.length > 1 && (
+        <details>
+          <summary>Generator-evaluator attempts ({attempts.length})</summary>
+          <ol>
+            {attempts.map((attempt) => (
+              <li key={attempt.iteration}>
+                {attempt.overall_pass ? "Passed" : "Failed"} ({attempt.generator_method})
+                {attempt.feedback_for_generator && <pre style={{ whiteSpace: "pre-wrap" }}>{attempt.feedback_for_generator}</pre>}
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
+    </article>
+  );
+}
+
+function TicketDetail({
+  ticket,
+  onRetry,
+  onDraft,
+}: {
+  ticket: RfpTicketDetail;
+  onRetry: (override: boolean) => void;
+  onDraft: () => void;
+}) {
   const metadata = ticket.metadata;
   const summary = ticket.sales_summary;
   const readability = metadata?.readability;
   const contact = metadata?.extra?.contact;
+  const isPart2 = PART2_STATUSES.includes(ticket.status);
+  const provisional = ticket.approval_handoff?.provisional_sections ?? [];
 
   return (
     <section className="panel" aria-live="polite">
@@ -38,13 +115,26 @@ function TicketDetail({ ticket, onRetry }: { ticket: RfpTicketDetail; onRetry: (
       </h2>
       <p>
         <strong>Status:</strong> {statusText(ticket)}
-        {ticket.ready_for_drafting && " · handed off to Part 2 (drafting)"}
+        {ticket.ready_for_drafting && " · queued for drafting (Part 2)"}
+        {ticket.ready_for_approval && " · handed off for department approval (Part 3)"}
       </p>
       {ticket.error && <p className="error">{ticket.error}</p>}
       {ticket.status === "analyzing" && ticket.stage === "failed" && (
         <div className="actions">
           <button type="button" onClick={() => onRetry(false)}>Retry analysis</button>
         </div>
+      )}
+      {!ticket.running && (ticket.status === "intake_complete" || isPart2) && (
+        <div className="actions">
+          <button type="button" onClick={onDraft}>
+            {ticket.status === "intake_complete" ? "Generate proposal drafts" : "Regenerate proposal drafts"}
+          </button>
+        </div>
+      )}
+      {provisional.length > 0 && (
+        <p className="error" role="alert">
+          Provisional sections needing human review: {provisional.join(", ")}.
+        </p>
       )}
 
       {ticket.classification && (
@@ -149,6 +239,20 @@ function TicketDetail({ ticket, onRetry }: { ticket: RfpTicketDetail; onRetry: (
           )}
         </>
       )}
+
+      {ticket.sections.some((section) => section.section_status !== "pending") && (
+        <>
+          <h3>Proposal drafts (Part 2)</h3>
+          {ticket.sections.map((section) => (
+            <SectionDraft
+              key={`draft-${section.department_id}`}
+              section={section}
+              attempts={ticket.section_history[section.department_id] ?? []}
+              limit={ticket.approval_handoff?.iteration_limit}
+            />
+          ))}
+        </>
+      )}
     </section>
   );
 }
@@ -213,6 +317,17 @@ export default function RfpIntakePage() {
     }
   }
 
+  async function onDraft() {
+    if (!selectedId) return;
+    setError(null);
+    try {
+      await draftRfpTicket(selectedId);
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start drafting.");
+    }
+  }
+
   return (
     <main>
       <h1>RFP Intake</h1>
@@ -268,7 +383,9 @@ export default function RfpIntakePage() {
         )}
       </section>
 
-      {detail && detail.ticket_id === selectedId && <TicketDetail ticket={detail} onRetry={(o) => void onRetry(o)} />}
+      {detail && detail.ticket_id === selectedId && (
+        <TicketDetail ticket={detail} onRetry={(o) => void onRetry(o)} onDraft={() => void onDraft()} />
+      )}
     </main>
   );
 }

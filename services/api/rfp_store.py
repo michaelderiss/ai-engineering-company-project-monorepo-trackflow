@@ -9,22 +9,66 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-from sqlalchemy import delete
+from sqlalchemy import Boolean, Integer, String, delete, inspect, text
 from sqlmodel import Session, SQLModel, select
 
 from services.api import inventory_database
-from services.api.rfp_models import RfpDepartmentSection, RfpMetadata, RfpTicket, utc_now
+from services.api.rfp_models import (
+    RfpDepartmentSection,
+    RfpMetadata,
+    RfpSectionEvaluation,
+    RfpTicket,
+    utc_now,
+)
 
-RFP_TABLES = [RfpTicket.__table__, RfpMetadata.__table__, RfpDepartmentSection.__table__]
+RFP_TABLES = [
+    RfpTicket.__table__,
+    RfpMetadata.__table__,
+    RfpDepartmentSection.__table__,
+    RfpSectionEvaluation.__table__,
+]
 FAILED_STAGE = "failed"
+# Stages where no background job is running for the ticket.
+RESTING_STAGES = {FAILED_STAGE, "classified", "handoff_ready", "approval_handoff_ready"}
+PART2_STATUSES = {"drafting", "under_evaluation", "needs_human_review"}
+ACTIVE_SECTION_STATUSES = {"pending", "drafting", "revising"}
+
+# Columns added after Part 1 shipped; create_all() does not alter existing tables.
+_ADDED_COLUMNS = {
+    "rfp_tickets": {
+        "ready_for_approval": Boolean(),
+        "approval_handoff": RfpTicket.__table__.c.approval_handoff.type,
+    },
+    "rfp_department_sections": {"section_status": String(24), "iterations": Integer()},
+}
+_COLUMN_DEFAULTS = {"ready_for_approval": "false", "section_status": "'pending'", "iterations": "0"}
 
 
 def _engine():
     return inventory_database.engine
 
 
+def _add_missing_columns() -> None:
+    engine = _engine()
+    inspector = inspect(engine)
+    with engine.begin() as connection:
+        for table, columns in _ADDED_COLUMNS.items():
+            existing = {column["name"] for column in inspector.get_columns(table)}
+            for name, column_type in columns.items():
+                if name in existing:
+                    continue
+                ddl_type = column_type.compile(dialect=engine.dialect)
+                default = f" DEFAULT {_COLUMN_DEFAULTS[name]}" if name in _COLUMN_DEFAULTS else ""
+                connection.execute(text(f"ALTER TABLE {table} ADD COLUMN {name} {ddl_type}{default}"))
+
+
 def initialize_rfp_database() -> None:
     SQLModel.metadata.create_all(_engine(), tables=RFP_TABLES)
+    _add_missing_columns()
+
+
+def is_running(ticket: RfpTicket) -> bool:
+    return ticket.stage not in RESTING_STAGES
 
 
 def create_ticket(
@@ -84,6 +128,8 @@ def get_ticket_detail(ticket_id: str) -> dict[str, Any] | None:
                 "sections": [_section_dict(section) for section in sections],
                 "sales_summary": ticket.sales_summary,
                 "handoff": ticket.handoff,
+                "approval_handoff": ticket.approval_handoff,
+                "section_history": section_history(ticket_id),
             }
         )
         return detail
@@ -115,6 +161,8 @@ def start_attempt(ticket_id: str) -> RfpTicket | None:
         ticket.sales_summary = None
         ticket.handoff = None
         ticket.ready_for_drafting = False
+        ticket.ready_for_approval = False
+        ticket.approval_handoff = None
         ticket.updated_at = utc_now()
         session.add(ticket)
         session.commit()
@@ -231,19 +279,155 @@ def tickets_ready_for_drafting() -> list[str]:
         )
 
 
+def claim_for_drafting(ticket_id: str, *, redraft: bool = False) -> dict[str, Any] | None:
+    """Atomically take a ticket off the Part 1 queue and return its handoff payload.
+
+    Normal entry: ``intake_complete`` + ``ready_for_drafting``. ``redraft`` also
+    allows re-running Part 2 on a resting Part 2 ticket (failed job, or a new
+    attempt after needs_human_review). Returns ``None`` when not claimable.
+    """
+    with Session(_engine()) as session:
+        ticket = session.exec(
+            select(RfpTicket).where(RfpTicket.ticket_id == ticket_id).with_for_update()
+        ).first()
+        if ticket is None or not ticket.handoff:
+            return None
+        queued = ticket.status == "intake_complete" and ticket.ready_for_drafting
+        rerun = redraft and not is_running(ticket) and ticket.status in PART2_STATUSES | {"intake_complete"}
+        if not (queued or rerun):
+            return None
+        session.exec(delete(RfpSectionEvaluation).where(RfpSectionEvaluation.ticket_id == ticket_id))
+        for section in session.exec(
+            select(RfpDepartmentSection).where(RfpDepartmentSection.ticket_id == ticket_id)
+        ).all():
+            section.section_status = "pending"
+            section.iterations = 0
+            section.draft_content = None
+            section.evaluation_results = None
+            session.add(section)
+        ticket.status = "drafting"
+        ticket.stage = "drafting"
+        ticket.error = None
+        ticket.ready_for_drafting = False
+        ticket.ready_for_approval = False
+        ticket.approval_handoff = None
+        ticket.updated_at = utc_now()
+        session.add(ticket)
+        handoff = dict(ticket.handoff)
+        session.commit()
+        return handoff
+
+
+def record_section_event(ticket_id: str, department_id: str, event: str, data: dict[str, Any]) -> None:
+    """Persist one generator/evaluator step and derive the ticket's live status."""
+    with Session(_engine()) as session:
+        section = session.exec(
+            select(RfpDepartmentSection).where(
+                RfpDepartmentSection.ticket_id == ticket_id,
+                RfpDepartmentSection.department_id == department_id,
+            )
+        ).first()
+        ticket = session.get(RfpTicket, ticket_id)
+        if section is None or ticket is None:
+            return
+        iteration = data.get("iteration", section.iterations)
+        if event == "drafting":
+            section.section_status = "drafting"
+            section.iterations = iteration
+        elif event == "under_evaluation":
+            section.section_status = "under_evaluation"
+            section.draft_content = data["draft"]
+        elif event == "evaluated":
+            section.section_status = data["section_status"]
+            section.draft_content = data["draft"]
+            section.evaluation_results = data["evaluation"]
+            session.add(
+                RfpSectionEvaluation(
+                    ticket_id=ticket_id,
+                    department_id=department_id,
+                    iteration=iteration,
+                    generator_method=data.get("generator_method", "template"),
+                    draft_content=data["draft"],
+                    evaluation_result=data["evaluation"],
+                    overall_pass=bool(data["evaluation"].get("overall_pass")),
+                )
+            )
+        session.add(section)
+        session.flush()
+        statuses = [
+            row.section_status
+            for row in session.exec(
+                select(RfpDepartmentSection).where(RfpDepartmentSection.ticket_id == ticket_id)
+            ).all()
+        ]
+        ticket.status = "drafting" if any(s in ACTIVE_SECTION_STATUSES for s in statuses) else "under_evaluation"
+        ticket.stage = f"{department_id}: {section.section_status.replace('_', ' ')} (iteration {iteration})"
+        ticket.updated_at = utc_now()
+        session.add(ticket)
+        session.commit()
+
+
+def save_response_complete(ticket_id: str, *, status: str, approval_handoff: dict[str, Any]) -> None:
+    """Final Part 2 state: needs_human_review if any section exhausted the limit, else under_evaluation."""
+    with Session(_engine()) as session:
+        ticket = session.get(RfpTicket, ticket_id)
+        if ticket is None:
+            return
+        ticket.status = status
+        ticket.stage = "approval_handoff_ready"
+        ticket.approval_handoff = approval_handoff
+        ticket.ready_for_approval = True
+        ticket.error = None
+        ticket.updated_at = utc_now()
+        session.add(ticket)
+        session.commit()
+
+
+def tickets_ready_for_approval() -> list[str]:
+    """Part 3 queue: every section has a final draft + EvaluationResult (passed or provisional)."""
+    with Session(_engine()) as session:
+        return list(
+            session.exec(select(RfpTicket.ticket_id).where(RfpTicket.ready_for_approval.is_(True))).all()
+        )
+
+
+def section_history(ticket_id: str) -> dict[str, list[dict[str, Any]]]:
+    with Session(_engine()) as session:
+        rows = session.exec(
+            select(RfpSectionEvaluation)
+            .where(RfpSectionEvaluation.ticket_id == ticket_id)
+            .order_by(RfpSectionEvaluation.department_id, RfpSectionEvaluation.iteration)
+        ).all()
+        history: dict[str, list[dict[str, Any]]] = {}
+        for row in rows:
+            history.setdefault(row.department_id, []).append(
+                {
+                    "iteration": row.iteration,
+                    "generator_method": row.generator_method,
+                    "overall_pass": row.overall_pass,
+                    "feedback_for_generator": row.evaluation_result.get("feedback_for_generator", ""),
+                    "draft_content": row.draft_content,
+                    "created_at": _iso(row.created_at),
+                }
+            )
+        return history
+
+
 def recover_interrupted(max_age_minutes: int = 10) -> int:
     """Mark ``analyzing`` tickets whose background job died with the process as failed."""
     cutoff = datetime.now(timezone.utc) - timedelta(minutes=max_age_minutes)
     recovered = 0
     with Session(_engine()) as session:
         for ticket in session.exec(
-            select(RfpTicket).where(RfpTicket.status == "analyzing", RfpTicket.stage != FAILED_STAGE)
+            select(RfpTicket).where(
+                RfpTicket.status.in_(["analyzing", *PART2_STATUSES]), RfpTicket.stage.notin_(RESTING_STAGES)
+            )
         ).all():
             updated = ticket.updated_at
             if updated.tzinfo is None:
                 updated = updated.replace(tzinfo=timezone.utc)
             if updated < cutoff:
-                ticket.error = f"Intake job stopped during {ticket.stage} (API restarted). Retry the ticket."
+                ticket.error = f"Background job stopped during {ticket.stage} (API restarted). Retry the ticket."
                 ticket.stage = FAILED_STAGE
                 ticket.updated_at = utc_now()
                 session.add(ticket)
@@ -253,6 +437,7 @@ def recover_interrupted(max_age_minutes: int = 10) -> int:
 
 
 def _clear_outputs(session: Session, ticket_id: str) -> None:
+    session.exec(delete(RfpSectionEvaluation).where(RfpSectionEvaluation.ticket_id == ticket_id))
     session.exec(delete(RfpDepartmentSection).where(RfpDepartmentSection.ticket_id == ticket_id))
     session.exec(delete(RfpMetadata).where(RfpMetadata.ticket_id == ticket_id))
 
@@ -276,6 +461,8 @@ def _ticket_summary(ticket: RfpTicket, metadata: RfpMetadata | None) -> dict[str
         "original_filename": ticket.original_filename,
         "raw_pdf_path": ticket.raw_pdf_path,
         "ready_for_drafting": ticket.ready_for_drafting,
+        "ready_for_approval": ticket.ready_for_approval,
+        "running": is_running(ticket),
         "client_name": metadata.client_name if metadata else None,
         "client_country": metadata.client_country if metadata else None,
         "departments_needed": list(metadata.departments_needed) if metadata else [],
@@ -311,6 +498,8 @@ def _section_dict(section: RfpDepartmentSection) -> dict[str, Any]:
         "facts": section.facts,
         "source_extracts": section.source_extracts,
         "worker_method": section.worker_method,
+        "section_status": section.section_status,
+        "iterations": section.iterations,
         "draft_content": section.draft_content,
         "evaluation_results": section.evaluation_results,
         "approval_status": section.approval_status,

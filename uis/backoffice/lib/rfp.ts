@@ -20,11 +20,31 @@ export type RfpTicketSummary = {
   original_filename: string;
   raw_pdf_path: string;
   ready_for_drafting: boolean;
+  ready_for_approval: boolean;
+  running: boolean;
   client_name: string | null;
   client_country: string | null;
   departments_needed: string[];
   created_at: string | null;
   updated_at: string | null;
+};
+
+export type EvaluationResult = {
+  section_id: string;
+  department_id: string;
+  iteration: number;
+  readability: { pass: boolean; score: number | null; details: { word_count: number; max_grade: number; problems: string[] } };
+  relevance: { pass: boolean; missing_aspects: string[] };
+  compliance: { pass: boolean; rule_ids: string[]; violations: { rule_id: string; message: string; fix: string; evidence: string }[] };
+  overall_pass: boolean;
+  feedback_for_generator: string;
+};
+
+export type SectionAttempt = {
+  iteration: number;
+  generator_method: string;
+  overall_pass: boolean;
+  feedback_for_generator: string;
 };
 
 export type RfpSection = {
@@ -36,6 +56,10 @@ export type RfpSection = {
   facts: Record<string, unknown>;
   source_extracts: string[];
   worker_method: string;
+  section_status: string;
+  iterations: number;
+  draft_content: string | null;
+  evaluation_results: EvaluationResult | null;
 };
 
 export type RfpReadability = {
@@ -82,13 +106,19 @@ export type RfpTicketDetail = RfpTicketSummary & {
   sections: RfpSection[];
   sales_summary: RfpSalesSummary | null;
   handoff: Record<string, unknown> | null;
+  approval_handoff: { provisional_sections: string[]; iteration_limit: number } | null;
+  section_history: Record<string, SectionAttempt[]>;
 };
 
 const isTicket = (value: unknown): value is RfpTicketSummary =>
   isObject(value) && typeof value.ticket_id === "string" && typeof value.status === "string";
 
-export function isPolling(ticket: Pick<RfpTicketSummary, "status" | "stage">): boolean {
-  return ticket.status === "analyzing" && ticket.stage !== "failed";
+export function isPolling(ticket: Pick<RfpTicketSummary, "running">): boolean {
+  return ticket.running;
+}
+
+export function draftRfpTicket(ticketId: string): Promise<unknown> {
+  return apiFetch(`/api/rfp/tickets/${encodeURIComponent(ticketId)}/draft`, { method: "POST" }, isObject);
 }
 
 export function uploadRfp(file: File): Promise<{ ticket_id: string; rfp_id: string; status: RfpStatus }> {

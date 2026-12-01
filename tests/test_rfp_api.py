@@ -14,6 +14,7 @@ SAMPLES = Path(__file__).resolve().parents[1] / "rfp-requests" / "trackflow"
 @pytest.fixture(autouse=True)
 def rfp_env(tmp_path, monkeypatch):
     monkeypatch.setenv("RFP_INTAKE_LLM", "off")
+    monkeypatch.setenv("RFP_AUTO_DRAFT", "off")  # Part 1 assertions stop at intake_complete
     monkeypatch.setenv("RFP_RAW_DIR", str(tmp_path / "raw"))
 
 
