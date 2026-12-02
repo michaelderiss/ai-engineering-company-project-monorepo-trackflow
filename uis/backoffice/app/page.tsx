@@ -58,6 +58,12 @@ const APP_OPTIONS: AppOption[] = [
       description: "Weekly warehouse and client KPIs computed from telemetry data.",
       path: "/reporting",
     },
+    {
+      id: "cx-chat",
+      label: "CX Agent Chat",
+      description: "Real-time chat with the first-line CX agent (WebSocket).",
+      path: "/chat",
+    },
 ];
 
 export default function Page() {

@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import time
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.exceptions import RequestValidationError
@@ -40,6 +40,7 @@ from services.api.routes.knowledge import router as knowledge_router  # noqa: E4
 from services.api.routes.agent import router as agent_router  # noqa: E402
 from services.api.routes.rfp import router as rfp_router  # noqa: E402
 from services.api.rfp_store import initialize_rfp_database, recover_interrupted  # noqa: E402
+from services.api.chat.websocket import router as chat_router  # noqa: E402
 from services.api.sse import router as sse_router  # noqa: E402
 from services.api import telemetry as telemetry_module  # noqa: E402
 from services.api.telemetry import report_router as telemetry_report_router  # noqa: E402
@@ -230,6 +231,7 @@ def export_last_results(current_user: User = Depends(get_current_user)) -> Strea
 
 app.include_router(incidents_router)
 app.include_router(sse_router)
+app.include_router(chat_router)
 
 
 def is_manager_request(request):

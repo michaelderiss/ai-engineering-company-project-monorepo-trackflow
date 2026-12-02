@@ -42,6 +42,7 @@ const nextConfig: NextConfig = {
       { source: "/api/:path*", destination: `${upstream}/api/:path*` },
       { source: "/auth/:path*", destination: `${upstream}/auth/:path*` },
             { source: "/events/:path*", destination: `${upstream}/events/:path*` },
+      { source: "/ws/:path*", destination: `${upstream}/ws/:path*` },
       { source: "/users/:path*", destination: `${upstream}/users/:path*` },
       { source: "/profiles/:path*", destination: `${upstream}/profiles/:path*` },
     ];

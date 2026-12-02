@@ -49,6 +49,7 @@ dev = [
 pythonpath = ["."]
 testpaths = ["tests"]
 addopts = "--cov --cov-report=term-missing"
+asyncio_mode = "auto"
 
 [tool.coverage.run]
 source = ["services.api"]
