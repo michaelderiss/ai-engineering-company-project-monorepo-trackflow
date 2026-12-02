@@ -158,3 +158,141 @@ def get_rfp_approval_handoff(ticket_id: str, current_user: User = Depends(get_cu
     if not ticket.ready_for_approval or not ticket.approval_handoff:
         raise HTTPException(status_code=409, detail=f"Approval handoff not available while the ticket is {ticket.status}.")
     return ticket.approval_handoff
+
+
+# ---- Part 3: Approval endpoints ------------------------------------------------
+
+
+class ApprovalRequest(BaseModel):
+    department_id: str
+    approval_status: str
+
+
+class StartApprovalResponse(BaseModel):
+    ticket_id: str
+    status: str
+    poll_url: str
+
+
+@router.post("/tickets/{ticket_id}/approval/start", status_code=202)
+def start_rfp_approval(
+    ticket_id: str,
+    background_tasks: BackgroundTasks,
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Start the approval workflow (Part 3) for a ticket whose Part 2 is complete."""
+    ticket = rfp_store.get_ticket(ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="RFP ticket not found.")
+    if not ticket.ready_for_approval or not ticket.approval_handoff:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Approval workflow needs a completed Part 2 (ticket is {ticket.status}).",
+        )
+    if ticket.status == "waiting_for_approval":
+        return {
+            "ticket_id": ticket_id,
+            "status": "waiting_for_approval",
+            "poll_url": f"/api/rfp/tickets/{ticket_id}",
+        }
+
+    from data.pipelines.rfp_approval.runner import start_approval
+
+    background_tasks.add_task(start_approval, ticket_id)
+    rfp_store.mark_stage(ticket_id, "approval:starting")
+    return {
+        "ticket_id": ticket_id,
+        "status": "waiting_for_approval",
+        "poll_url": f"/api/rfp/tickets/{ticket_id}",
+    }
+
+
+@router.post("/tickets/{ticket_id}/approve")
+def submit_approval_decision(
+    ticket_id: str,
+    payload: ApprovalRequest,
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Submit a human approval or rejection for a department's section.
+
+    Accepts ``approved`` or ``rejected`` as the approval_status.
+    Once all sections are approved, the final document is generated automatically.
+    """
+    if payload.approval_status not in ("approved", "rejected"):
+        raise HTTPException(
+            status_code=422,
+            detail="approval_status must be 'approved' or 'rejected'.",
+        )
+
+    ticket = rfp_store.get_ticket(ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="RFP ticket not found.")
+    if ticket.status != "waiting_for_approval":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Ticket is not waiting for approval (status={ticket.status}).",
+        )
+
+    # Validate the department exists on this ticket
+    from services.api.rfp_models import RfpDepartmentSection
+
+    from sqlmodel import Session, select
+
+    from services.api import rfp_store as _rs
+
+    engine = _rs._engine()
+    with Session(engine) as session:
+        section = session.exec(
+            select(RfpDepartmentSection).where(
+                RfpDepartmentSection.ticket_id == ticket_id,
+                RfpDepartmentSection.department_id == payload.department_id,
+            )
+        ).first()
+        if section is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Department section '{payload.department_id}' not found on ticket {ticket_id}.",
+            )
+        if section.approval_status in ("approved", "rejected"):
+            raise HTTPException(
+                status_code=409,
+                detail=f"Department '{payload.department_id}' already has status '{section.approval_status}'.",
+            )
+
+    from data.pipelines.rfp_approval.runner import process_approval_submission
+
+    result = process_approval_submission(ticket_id, payload.department_id, payload.approval_status)
+    if result is None:
+        raise HTTPException(status_code=500, detail="Approval submission failed.")
+
+    return {
+        "ticket_id": ticket_id,
+        "department_id": payload.department_id,
+        "approval_status": payload.approval_status,
+        "ticket_status": result.get("status"),
+        "detail_url": f"/api/rfp/tickets/{ticket_id}",
+    }
+
+
+@router.get("/tickets/{ticket_id}/final-document")
+def get_final_document(
+    ticket_id: str,
+    current_user: User = Depends(get_current_user),
+) -> dict:
+    """Retrieve the final consolidated RFP response document, once generated."""
+    ticket = rfp_store.get_ticket(ticket_id)
+    if ticket is None:
+        raise HTTPException(status_code=404, detail="RFP ticket not found.")
+    if ticket.status != "done":
+        raise HTTPException(
+            status_code=409,
+            detail=f"Final document not available until all sections are approved (ticket is {ticket.status}).",
+        )
+    doc = rfp_store.get_final_document(ticket_id)
+    if doc is None:
+        raise HTTPException(status_code=404, detail="Final document not found.")
+    return {
+        "ticket_id": ticket_id,
+        "content": doc,
+        "content_type": "text/markdown",
+    }

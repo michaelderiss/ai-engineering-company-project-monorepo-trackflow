@@ -512,3 +512,104 @@ def _section_dict(section: RfpDepartmentSection) -> dict[str, Any]:
         "approver": section.approver,
         "approved_at": _iso(section.approved_at),
     }
+
+
+# ---- Part 3: Approval store methods --------------------------------------------
+
+def save_approval_state(
+    ticket_id: str,
+    *,
+    status: str,
+    sections: list[dict[str, Any]],
+    section_approvals: dict[str, str],
+    arbitrations: list[dict[str, Any]],
+) -> None:
+    """Persist the current approval state for a ticket."""
+    with Session(_engine()) as session:
+        ticket = session.get(RfpTicket, ticket_id)
+        if ticket is None:
+            return
+        ticket.status = _fit(status, RfpTicket, "status")
+        ticket.approval_handoff = dict(ticket.approval_handoff or {})
+        ticket.approval_handoff["arbitrations"] = arbitrations
+        ticket.updated_at = utc_now()
+        session.add(ticket)
+
+        # Update each department section's approval fields
+        for sec in sections:
+            dept_id = sec["department_id"]
+            approval = section_approvals.get(dept_id, sec.get("approval_status"))
+            if not approval:
+                continue
+            section_row = session.exec(
+                select(RfpDepartmentSection).where(
+                    RfpDepartmentSection.ticket_id == ticket_id,
+                    RfpDepartmentSection.department_id == dept_id,
+                )
+            ).first()
+            if section_row is None:
+                continue
+            if approval in ("approved", "rejected") and section_row.approval_status != approval:
+                section_row.approval_status = approval
+                section_row.approver = sec.get("approver") or sec.get("owner")
+                if approval == "approved":
+                    section_row.approved_at = utc_now()
+                session.add(section_row)
+
+        session.commit()
+
+
+def save_final_document(ticket_id: str, doc_content: str) -> None:
+    """Store the final consolidated RFP response document on the ticket."""
+    with Session(_engine()) as session:
+        ticket = session.get(RfpTicket, ticket_id)
+        if ticket is None:
+            return
+        ticket.approval_handoff = dict(ticket.approval_handoff or {})
+        ticket.approval_handoff["final_document"] = doc_content
+        ticket.updated_at = utc_now()
+        session.add(ticket)
+        session.commit()
+
+
+def get_final_document(ticket_id: str) -> str | None:
+    """Retrieve the final document text, or None if not yet generated."""
+    with Session(_engine()) as session:
+        ticket = session.get(RfpTicket, ticket_id)
+        if ticket is None:
+            return None
+        if not ticket.approval_handoff:
+            return None
+        return (ticket.approval_handoff or {}).get("final_document")
+
+
+def mark_done(ticket_id: str) -> None:
+    """Set the ticket status to ``done``."""
+    with Session(_engine()) as session:
+        ticket = session.get(RfpTicket, ticket_id)
+        if ticket is None:
+            return
+        ticket.status = "done"
+        ticket.stage = "done"
+        ticket.updated_at = utc_now()
+        session.add(ticket)
+        session.commit()
+
+
+def mark_approval_stage(ticket_id: str, status: str, section_approvals: dict[str, str]) -> None:
+    """Update the ticket's stage based on the current approval status."""
+    with Session(_engine()) as session:
+        ticket = session.get(RfpTicket, ticket_id)
+        if ticket is None:
+            return
+        ticket.status = _fit(status, RfpTicket, "status")
+        if status == "waiting_for_approval":
+            pending = [d for d, a in section_approvals.items() if a != "approved"]
+            ticket.stage = _fit(f"approval:waiting:{','.join(pending)}" if pending else "approval:waiting", RfpTicket, "stage")
+        elif status == "arbitration_loop":
+            ticket.stage = "approval:arbitration"
+        elif status == "done":
+            ticket.stage = "done"
+        ticket.updated_at = utc_now()
+        session.add(ticket)
+        session.commit()

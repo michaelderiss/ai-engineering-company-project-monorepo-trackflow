@@ -47,6 +47,28 @@ export type SectionAttempt = {
   feedback_for_generator: string;
 };
 
+export type ApprovalInfo = {
+  approval_status: string;
+  approved_at: string | null;
+  disapproval_reason: string | null;
+  approver: string | null;
+};
+
+export type ArbitrationEvent = {
+  conflict_type: string;
+  arbiter: string;
+  resolution: string | null;
+  affected_sections: string[];
+  timestamp: string;
+};
+
+export type TraceEvent = {
+  node: string;
+  timestamp: string;
+  input_status: string;
+  output_status: string;
+};
+
 export type RfpSection = {
   department_id: string;
   department_name: string;
@@ -60,6 +82,10 @@ export type RfpSection = {
   iterations: number;
   draft_content: string | null;
   evaluation_results: EvaluationResult | null;
+  approval_status?: string;
+  approved_at?: string | null;
+  disapproval_reason?: string | null;
+  approver?: string | null;
 };
 
 export type RfpReadability = {
@@ -140,5 +166,47 @@ export function reprocessRfpTicket(ticketId: string, overrideClassification = fa
     `/api/rfp/tickets/${encodeURIComponent(ticketId)}/reprocess`,
     { method: "POST", body: JSON.stringify({ override_classification: overrideClassification }) },
     isObject,
+  );
+}
+
+/* ── Approval Workflow ────────────────────────────────────────── */
+
+/** Start the approval (Part 3) workflow for a ticket. */
+export function startApproval(ticketId: string): Promise<void> {
+  return apiFetch(
+    `/api/rfp/tickets/${encodeURIComponent(ticketId)}/approval/start`,
+    { method: "POST" },
+  );
+}
+
+/** Approve or reject a single department section. */
+export function submitSectionApproval(
+  ticketId: string,
+  departmentId: string,
+  approved: boolean,
+  _disapprovalReason?: string,
+): Promise<void> {
+  return apiFetch(
+    `/api/rfp/tickets/${encodeURIComponent(ticketId)}/approve`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        department_id: departmentId,
+        approval_status: approved ? "approved" : "rejected",
+      }),
+    },
+  );
+}
+
+export type FinalDocumentResponse = {
+  ticket_id: string;
+  content: string;
+  content_type: string;
+};
+
+/** Get the final consolidated proposal document. */
+export function getFinalDocument(ticketId: string): Promise<FinalDocumentResponse | null> {
+  return apiFetch(
+    `/api/rfp/tickets/${encodeURIComponent(ticketId)}/final-document`,
   );
 }

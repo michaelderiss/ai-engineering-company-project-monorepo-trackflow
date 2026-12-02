@@ -3,6 +3,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
   draftRfpTicket,
+  getFinalDocument,
   getRfpTicket,
   isPolling,
   listRfpTickets,
@@ -11,6 +12,8 @@ import {
   RfpTicketDetail,
   RfpTicketSummary,
   SectionAttempt,
+  startApproval,
+  submitSectionApproval,
   uploadRfp,
 } from "../../lib/rfp";
 
@@ -23,6 +26,8 @@ const STATUS_LABELS: Record<string, string> = {
   drafting: "Drafting",
   under_evaluation: "Under evaluation",
   needs_human_review: "Needs human review",
+  waiting_for_approval: "Waiting for department approval",
+  done: "Done — final document ready",
 };
 const PART2_STATUSES = ["drafting", "under_evaluation", "needs_human_review"];
 
@@ -92,21 +97,160 @@ function SectionDraft({ section, attempts, limit }: { section: RfpSection; attem
   );
 }
 
+function FinalDocumentLink({ ticketId }: { ticketId: string }) {
+  const [content, setContent] = useState<string | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      try {
+        const result = await getFinalDocument(ticketId);
+        setContent(result?.content ?? null);
+      } catch {
+        setContent(null);
+      }
+    })();
+  }, [ticketId]);
+
+  if (!content) return <p><em>Final document is not yet available.</em></p>;
+
+  return (
+    <details>
+      <summary><strong>Final proposal document — view below</strong></summary>
+      <pre style={{ whiteSpace: "pre-wrap", maxHeight: 600, overflow: "auto" }}>
+        {content}
+      </pre>
+    </details>
+  );
+}
+
+function ApprovalPanel({
+  ticketId,
+  sections,
+  onRefresh,
+}: {
+  ticketId: string;
+  sections: RfpSection[];
+  onRefresh: () => Promise<void>;
+}) {
+  const [approving, setApproving] = useState<string | null>(null);
+
+  async function handleApprove(departmentId: string) {
+    setApproving(departmentId);
+    try {
+      await submitSectionApproval(ticketId, departmentId, true);
+      await onRefresh();
+    } catch {
+      // error handled by parent
+    } finally {
+      setApproving(null);
+    }
+  }
+
+  async function handleReject(departmentId: string) {
+    setApproving(departmentId);
+    try {
+      await submitSectionApproval(ticketId, departmentId, false);
+      await onRefresh();
+    } catch {
+      // error handled by parent
+    } finally {
+      setApproving(null);
+    }
+  }
+
+  const needsDecision = sections.filter(
+    (s) => s.section_status !== "pending" && s.approval_status === "pending",
+  );
+  const decided = sections.filter(
+    (s) => s.approval_status && s.approval_status !== "pending",
+  );
+
+  if (needsDecision.length === 0 && decided.length === 0) return null;
+
+  return (
+    <>
+      <h3>Department approvals (Part 3)</h3>
+
+      {needsDecision.length > 0 && (
+        <>
+          <p>Each department head must approve or reject their section before the final document is generated.</p>
+          {needsDecision.map((section) => (
+            <article key={`approval-${section.department_id}`} className="panel">
+              <h4>{section.department_name} — {section.owner}</h4>
+              <div className="actions" style={{ display: "flex", gap: "0.5rem", alignItems: "center", flexWrap: "wrap" }}>
+                <button
+                  type="button"
+                  disabled={approving === section.department_id}
+                  onClick={() => void handleApprove(section.department_id)}
+                >
+                  {approving === section.department_id ? "Submitting…" : "✓ Approve"}
+                </button>
+                <button
+                  type="button"
+                  disabled={approving === section.department_id}
+                  onClick={() => void handleReject(section.department_id)}
+                >
+                  {approving === section.department_id ? "Submitting…" : "✗ Reject"}
+                </button>
+              </div>
+            </article>
+          ))}
+        </>
+      )}
+
+      {decided.length > 0 && (
+        <table>
+          <thead>
+            <tr><th>Department</th><th>Owner</th><th>Status</th><th>Approver</th><th>When</th><th>Note</th></tr>
+          </thead>
+          <tbody>
+            {decided.map((section) => (
+              <tr key={`decided-${section.department_id}`}>
+                <td>{section.department_name}</td>
+                <td>{section.owner}</td>
+                <td>{section.approval_status === "approved" ? "✓ Approved" : "✗ Rejected"}</td>
+                <td>{section.approver ?? "—"}</td>
+                <td>{section.approved_at ? new Date(section.approved_at).toLocaleString() : "—"}</td>
+                <td>{section.disapproval_reason || "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </>
+  );
+}
+
 function TicketDetail({
   ticket,
   onRetry,
   onDraft,
+  onRefresh,
 }: {
   ticket: RfpTicketDetail;
   onRetry: (override: boolean) => void;
   onDraft: () => void;
+  onRefresh: () => Promise<void>;
 }) {
   const metadata = ticket.metadata;
   const summary = ticket.sales_summary;
   const readability = metadata?.readability;
   const contact = metadata?.extra?.contact;
   const isPart2 = PART2_STATUSES.includes(ticket.status);
+  const isApproval = ticket.status === "waiting_for_approval";
+  const isDone = ticket.status === "done";
   const provisional = ticket.approval_handoff?.provisional_sections ?? [];
+  const [startApprovalButton, setStartApprovalButton] = useState(false);
+
+  async function handleStartApproval() {
+    setStartApprovalButton(true);
+    try {
+      await startApproval(ticket.ticket_id);
+      await onRefresh();
+    } catch {
+      setStartApprovalButton(false);
+    }
+  }
 
   return (
     <section className="panel" aria-live="polite">
@@ -128,6 +272,13 @@ function TicketDetail({
         <div className="actions">
           <button type="button" onClick={onDraft}>
             {ticket.status === "intake_complete" ? "Generate proposal drafts" : "Regenerate proposal drafts"}
+          </button>
+        </div>
+      )}
+      {!isApproval && !isDone && ticket.sections.some((s) => s.section_status !== "pending") && (
+        <div className="actions">
+          <button type="button" disabled={startApprovalButton} onClick={() => void handleStartApproval()}>
+            {startApprovalButton ? "Starting…" : "Start department approval workflow"}
           </button>
         </div>
       )}
@@ -253,6 +404,16 @@ function TicketDetail({
           ))}
         </>
       )}
+
+            {(isApproval || isDone) && (
+              <ApprovalPanel
+                ticketId={ticket.ticket_id}
+                sections={ticket.sections}
+                onRefresh={onRefresh}
+              />
+            )}
+
+            {isDone && <FinalDocumentLink ticketId={ticket.ticket_id} />}
     </section>
   );
 }
@@ -384,7 +545,7 @@ export default function RfpIntakePage() {
       </section>
 
       {detail && detail.ticket_id === selectedId && (
-        <TicketDetail ticket={detail} onRetry={(o) => void onRetry(o)} onDraft={() => void onDraft()} />
+              <TicketDetail ticket={detail} onRetry={(o) => void onRetry(o)} onDraft={() => void onDraft()} onRefresh={refresh} />
       )}
     </main>
   );
