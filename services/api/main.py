@@ -40,6 +40,7 @@ from services.api.routes.knowledge import router as knowledge_router  # noqa: E4
 from services.api.routes.agent import router as agent_router  # noqa: E402
 from services.api.routes.rfp import router as rfp_router  # noqa: E402
 from services.api.rfp_store import initialize_rfp_database, recover_interrupted  # noqa: E402
+from services.api.sse import router as sse_router  # noqa: E402
 from services.api import telemetry as telemetry_module  # noqa: E402
 from services.api.telemetry import report_router as telemetry_report_router  # noqa: E402
 from services.api.telemetry import router as telemetry_router  # noqa: E402
@@ -228,6 +229,7 @@ def export_last_results(current_user: User = Depends(get_current_user)) -> Strea
 
 
 app.include_router(incidents_router)
+app.include_router(sse_router)
 
 
 def is_manager_request(request):

@@ -23,6 +23,7 @@ from data.pipelines.rfp_response.runner import process_drafting, process_ticket_
 from services.api import rfp_store
 from services.api.auth import get_current_user
 from services.api.models import Role, User
+from services.api.sse import publish_ticket_created
 
 router = APIRouter(prefix="/api/rfp", tags=["rfp-intake"])
 
@@ -76,6 +77,19 @@ async def upload_rfp(
         created_by=str(current_user.id),
     )
     rfp_store.start_attempt(ticket_id)
+
+    # Publish SSE event immediately — the ticket is now "analyzing" in the
+    # system, which is the exact moment the real-time notification must fire.
+    publish_ticket_created(
+        ticket_id=ticket_id,
+        rfp_id=rfp_id,
+        client_name=None,
+        client_country=None,
+        services_requested=[],
+        status="analyzing",
+        created_at=datetime.now(timezone.utc).isoformat(),
+    )
+
     background_tasks.add_task(process_ticket_and_draft, ticket_id)
     return {
         "ticket_id": ticket_id,

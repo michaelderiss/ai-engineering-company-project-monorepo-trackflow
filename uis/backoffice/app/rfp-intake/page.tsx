@@ -16,6 +16,7 @@ import {
   submitSectionApproval,
   uploadRfp,
 } from "../../lib/rfp";
+import { RfpTicketCreatedEvent, SseEvent, subscribeToSse } from "../../lib/sse";
 
 const POLL_MS = 2000;
 
@@ -425,10 +426,20 @@ export default function RfpIntakePage() {
   const [tickets, setTickets] = useState<RfpTicketSummary[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<RfpTicketDetail | null>(null);
+  // ── SSE live notifications ──────────────────────────────────────────
+  const [notifications, setNotifications] = useState<RfpTicketCreatedEvent[]>([]);
+  const seenTicketIds = new Set<string>();
 
   const refresh = useCallback(async () => {
     try {
-      setTickets(await listRfpTickets());
+        const fresh = await listRfpTickets();
+        setTickets(fresh);
+        // Populate the dedup set so existing tickets are not re-notified
+        // after a reconnect. This is part of the refetch‑then‑SSE recovery
+        // strategy: on reconnect the caller refetches the full ticket list
+        // (populating seenTicketIds), then SSE only fires for subsequent
+        // new tickets.
+        fresh.forEach((t) => seenTicketIds.add(t.ticket_id));
       if (selectedId) setDetail(await getRfpTicket(selectedId));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not load RFP tickets.");
@@ -445,6 +456,33 @@ export default function RfpIntakePage() {
     const timer = window.setInterval(() => void refresh(), POLL_MS);
     return () => window.clearInterval(timer);
   }, [anyRunning, refresh]);
+
+    // ── SSE subscription ─────────────────────────────────────────────────
+    useEffect(() => {
+      const sub = subscribeToSse(
+        // On reconnect: refetch the full ticket list to catch missed events.
+        async () => {
+          await refresh();
+        },
+        // On each incoming event:
+        (event: SseEvent) => {
+          if (event.event === "rfp_ticket_created") {
+            const data = event.data;
+            // Guard against duplicates — the same ticket_id arriving twice.
+            if (seenTicketIds.has(data.ticket_id)) return;
+            seenTicketIds.add(data.ticket_id);
+
+            setNotifications((prev) => [data, ...prev]);
+            // Also force a full refresh so the ticket table stays current.
+            void refresh();
+          }
+        },
+        (err) => {
+          console.error("SSE error (will reconnect automatically):", err);
+        },
+      );
+      return () => sub.unsubscribe();
+    }, []);
 
   async function onUpload(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -514,6 +552,27 @@ export default function RfpIntakePage() {
         </form>
         {error && <p className="error">{error}</p>}
       </section>
+
+              {/* ── Live SSE notifications ────────────────────────────────── */}
+              {notifications.length > 0 && (
+                <section className="panel" style={{ borderLeft: "4px solid #2563eb", background: "#edf4ff" }} aria-live="polite">
+                  <h3 style={{ margin: 0 }}>New RFP ticket(s) arriving</h3>
+                  <ul style={{ margin: "0.5rem 0 0", paddingLeft: "1.2rem" }}>
+                    {notifications.map((n) => (
+                      <li key={n.ticket_id}>
+                        <strong>{n.rfp_id}</strong> — {n.client_name ?? "Unknown client"}
+                        {n.services_requested.length > 0 && ` (${n.services_requested.join(", ")})`}
+                        <span style={{ color: "var(--muted)", fontSize: "0.85rem" }}>
+                          {" "}· {n.status.replace(/_/g, " ")} · {new Date(n.created_at).toLocaleTimeString()}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                  <p style={{ margin: "0.3rem 0 0", fontSize: "0.85rem", color: "var(--muted)" }}>
+                    Live — new tickets appear automatically without refreshing.
+                  </p>
+                </section>
+              )}
 
       <section className="panel">
         <h2>Tickets</h2>
