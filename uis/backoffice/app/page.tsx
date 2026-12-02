@@ -29,6 +29,12 @@ const APP_OPTIONS: AppOption[] = [
     path: "/inventory/products",
   },
   {
+    id: "rfp-intake",
+    label: "RFP Intake",
+    description: "Upload client RFP PDFs and see what each department owner must provide.",
+    path: "/rfp-intake",
+  },
+  {
     id: "incident-file-analyzer",
     label: "Incident File Analyzer",
     description: "Upload incidents CSV and review quality and CX metrics.",
@@ -46,6 +52,12 @@ const APP_OPTIONS: AppOption[] = [
     description: "Open the hiring tracker route.",
     path: "/talent-pipeline-tracker",
   },
+    {
+      id: "reporting",
+      label: "Business Performance Dashboard",
+      description: "Weekly warehouse and client KPIs computed from telemetry data.",
+      path: "/reporting",
+    },
 ];
 
 export default function Page() {

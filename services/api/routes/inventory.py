@@ -234,7 +234,7 @@ def get_orders(
                 reference=entry.reference,
                 warehouse=entry.warehouse,
                 created_at=entry.created_at,
-                sku=SKUReferenceResponse.from_orm(sku),
+                sku=SKUReferenceResponse.model_validate(sku, from_attributes=True),
             )
         )
     for stock_exit, sku in outbound_rows:
@@ -248,7 +248,7 @@ def get_orders(
                 tracking_number=stock_exit.tracking_number,
                 warehouse=stock_exit.warehouse,
                 created_at=stock_exit.created_at,
-                sku=SKUReferenceResponse.from_orm(sku),
+                sku=SKUReferenceResponse.model_validate(sku, from_attributes=True),
             )
         )
 
