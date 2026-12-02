@@ -293,3 +293,23 @@ def test_valid_outbound_and_orders_list_include_sku_details(client, auth_headers
     assert created["sku"]["sku"] == "TEC-EAR-001"
     assert created["warehouse"] == "LA"
     assert "user_uuid" not in created
+
+def test_initialization_adds_minimum_stock_to_pre_milestone_5_2_tables():
+    """Older databases (e.g. an existing Supabase project) lack minimum_stock; startup adds it without data loss."""
+    from sqlalchemy import inspect, text
+
+    engine = inventory_database.engine
+    with engine.begin() as connection:
+        connection.execute(text(
+            "CREATE TABLE inventory_skus (id INTEGER PRIMARY KEY, name VARCHAR, sku VARCHAR, "
+            "client_name VARCHAR, category VARCHAR, warehouse VARCHAR)"
+        ))
+        connection.execute(text(
+            "INSERT INTO inventory_skus VALUES (1, 'Legacy', 'LEG-1', 'PureStep Footwear', 'fashion', 'LA')"
+        ))
+
+    inventory_database._add_missing_inventory_columns()
+
+    assert "minimum_stock" in {c["name"] for c in inspect(engine).get_columns("inventory_skus")}
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT minimum_stock FROM inventory_skus WHERE id = 1")).scalar() == 0
