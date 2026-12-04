@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import time
 
-from fastapi import Depends, FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.exceptions import RequestValidationError
@@ -36,9 +36,16 @@ from services.api.routes.suppliers import router as suppliers_router  # noqa: E4
 from services.api.routes.users import router as users_router  # noqa: E402
 from services.api.routes.incidents import router as incidents_router  # noqa: E402
 from services.api.routes.inventory import router as inventory_router  # noqa: E402
+from services.api.routes.knowledge import router as knowledge_router  # noqa: E402
+from services.api.routes.agent import router as agent_router  # noqa: E402
+from services.api.routes.rfp import router as rfp_router  # noqa: E402
+from services.api.rfp_store import initialize_rfp_database, recover_interrupted  # noqa: E402
+from services.api.chat.websocket import router as chat_router  # noqa: E402
+from services.api.sse import router as sse_router  # noqa: E402
 from services.api import telemetry as telemetry_module  # noqa: E402
 from services.api.telemetry import report_router as telemetry_report_router  # noqa: E402
 from services.api.telemetry import router as telemetry_router  # noqa: E402
+from services.reporting.routes import router as reporting_router, tasks_router  # noqa: E402
 
 app = FastAPI(title="TrackFlow API", version="1.1.0")
 timing_logger = logging.getLogger("api.timing")
@@ -120,6 +127,10 @@ def ensure_seed_data() -> None:
             app.state.storage_ready = False
             logging.getLogger(__name__).error("Startup data is unavailable. Check storage access and data integrity.")
     initialize_inventory_database()
+    initialize_rfp_database()
+    recovered = recover_interrupted()
+    if recovered:
+        logging.getLogger(__name__).warning("Marked %s interrupted RFP intake ticket(s) as failed.", recovered)
 
 
 app.include_router(auth_router)
@@ -127,8 +138,13 @@ app.include_router(users_router)
 app.include_router(profiles_router)
 app.include_router(suppliers_router)
 app.include_router(inventory_router)
+app.include_router(knowledge_router)
+app.include_router(agent_router)
+app.include_router(rfp_router)
 app.include_router(telemetry_router)
 app.include_router(telemetry_report_router)
+app.include_router(reporting_router)
+app.include_router(tasks_router)
 
 
 @app.get("/health")
@@ -214,6 +230,8 @@ def export_last_results(current_user: User = Depends(get_current_user)) -> Strea
 
 
 app.include_router(incidents_router)
+app.include_router(sse_router)
+app.include_router(chat_router)
 
 
 def is_manager_request(request):
