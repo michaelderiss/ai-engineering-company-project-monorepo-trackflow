@@ -132,7 +132,7 @@ class TelemetryEvent(BaseModel):
     class Config:
         extra = "forbid"
 
-    @root_validator
+    @root_validator(skip_on_failure=True)
     def validate_contract(cls, values: dict[str, Any]) -> dict[str, Any]:
         if values.get("schemaVersion") != SCHEMA_VERSION:
             raise ValueError("Invalid telemetry event.")

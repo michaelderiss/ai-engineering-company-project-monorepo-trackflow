@@ -37,29 +37,29 @@ def test_catalog_hit_and_write_invalidation(client, auth_headers, monkeypatch):
     calls = []
     monkeypatch.setattr(inventory, "list_skus_with_stock", lambda session: (calls.append(1), original(session))[1])
     headers, _ = auth_headers
-    first = client.get("/inventory/products")
+    first = client.get("/inventory/products", headers=headers)
     assert first.headers["cache-control"] == "no-store"
-    assert client.get("/inventory/products").json() == first.json()
+    assert client.get("/inventory/products", headers=headers).json() == first.json()
     assert len(calls) == 1
     sku = first.json()[0]
     response = client.post("/inventory/orders/inbound", headers=headers, json={
         "sku_id": sku["id"], "quantity": 5, "reference": "CACHE-RECEIPT", "warehouse": sku["warehouse"],
     })
     assert response.status_code == 201
-    updated = next(row for row in client.get("/inventory/products").json() if row["id"] == sku["id"])
+    updated = next(row for row in client.get("/inventory/products", headers=headers).json() if row["id"] == sku["id"])
     assert updated["current_stock"] == sku["current_stock"] + 5
     assert len(calls) == 2
     assert client.post("/inventory/orders/outbound", headers=headers, json={
         "sku_id": sku["id"], "quantity": 1, "exit_type": "loss", "warehouse": sku["warehouse"],
     }).status_code == 201
-    updated = next(row for row in client.get("/inventory/products").json() if row["id"] == sku["id"])
+    updated = next(row for row in client.get("/inventory/products", headers=headers).json() if row["id"] == sku["id"])
     assert updated["current_stock"] == sku["current_stock"] + 4
     assert len(calls) == 3
     assert client.post("/inventory/products", headers=headers, json={
         "name": "New serum", "sku": "CACHE-SERUM", "client_name": "Synthetic brand",
         "category": "cosmetics", "warehouse": "ZGZ",
     }).status_code == 201
-    assert len(client.get("/inventory/products").json()) == len(first.json()) + 1
+    assert len(client.get("/inventory/products", headers=headers).json()) == len(first.json()) + 1
     assert len(calls) == 4
 
 
@@ -89,9 +89,10 @@ def test_summary_scoped_and_invalidated(client, auth_headers, create_user, monke
     assert len(calls) == 4
 
 
-def test_request_timing_omits_query_values(client, caplog):
+def test_request_timing_omits_query_values(client, auth_headers, caplog):
+    headers, _ = auth_headers
     with caplog.at_level(logging.INFO, logger="api.timing"):
-        response = client.get("/inventory/products?secret=never-log-this")
+        response = client.get("/inventory/products?secret=never-log-this", headers=headers)
     assert response.status_code == 200
     messages = [record.getMessage() for record in caplog.records if record.name == "api.timing"]
     assert len(messages) == 1

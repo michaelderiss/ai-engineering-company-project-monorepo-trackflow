@@ -9,14 +9,15 @@ from services.api.inventory_database import EXIT_SEED, ENTRY_SEED, SKU_SEED
 from services.api.inventory_models import StockEntry, StockExit
 
 
-def _sku_by_code(client, code: str) -> dict:
-    response = client.get("/inventory/products")
+def _sku_by_code(client, code: str, headers: dict | None = None) -> dict:
+    response = client.get("/inventory/products", headers=headers)
     assert response.status_code == 200
     return next(item for item in response.json() if item["sku"] == code)
 
 
-def test_seeded_inventory_has_briefing_records_and_computed_stock(client):
-    response = client.get("/inventory/products")
+def test_seeded_inventory_has_briefing_records_and_computed_stock(client, auth_headers):
+    headers, _ = auth_headers
+    response = client.get("/inventory/products", headers=headers)
 
     assert response.status_code == 200
     products = response.json()
@@ -38,10 +39,11 @@ def test_inventory_seed_is_idempotent(client):
     }
 
 
-def test_get_product_returns_stock_for_its_warehouse(client):
-    product = _sku_by_code(client, "TEC-EAR-001")
+def test_get_product_returns_stock_for_its_warehouse(client, auth_headers):
+    headers, _ = auth_headers
+    product = _sku_by_code(client, "TEC-EAR-001", headers)
 
-    response = client.get(f"/inventory/products/{product['id']}")
+    response = client.get(f"/inventory/products/{product['id']}", headers=headers)
 
     assert response.status_code == 200
     assert response.json()["current_stock"] == 12
@@ -99,8 +101,9 @@ def test_create_product_rejects_duplicate_sku_code(client, auth_headers):
     assert response.status_code == 409
 
 
-def test_stock_movement_writes_require_authentication(client):
-    product = _sku_by_code(client, "TEC-EAR-001")
+def test_stock_movement_writes_require_authentication(client, auth_headers):
+    headers, _ = auth_headers
+    product = _sku_by_code(client, "TEC-EAR-001", headers)
     inbound = client.post(
         "/inventory/orders/inbound",
         json={
@@ -127,7 +130,7 @@ def test_stock_movement_writes_require_authentication(client):
 
 def test_inbound_order_increases_computed_stock_without_exposing_creator_id(client, auth_headers):
     headers, _account = auth_headers
-    product = _sku_by_code(client, "TEC-EAR-001")
+    product = _sku_by_code(client, "TEC-EAR-001", headers)
     response = client.post(
         "/inventory/orders/inbound",
         headers=headers,
@@ -141,12 +144,12 @@ def test_inbound_order_increases_computed_stock_without_exposing_creator_id(clie
 
     assert response.status_code == 201
     assert "user_uuid" not in response.json()
-    assert _sku_by_code(client, "TEC-EAR-001")["current_stock"] == 17
+    assert _sku_by_code(client, "TEC-EAR-001", headers)["current_stock"] == 17
 
 
 def test_inbound_order_rejects_a_different_sku_warehouse(client, auth_headers):
     headers, _account = auth_headers
-    product = _sku_by_code(client, "TEC-EAR-001")
+    product = _sku_by_code(client, "TEC-EAR-001", headers)
     response = client.post(
         "/inventory/orders/inbound",
         headers=headers,
@@ -163,7 +166,7 @@ def test_inbound_order_rejects_a_different_sku_warehouse(client, auth_headers):
 
 def test_outbound_order_cannot_reduce_stock_below_zero(client, auth_headers):
     headers, _account = auth_headers
-    product = _sku_by_code(client, "TEC-EAR-001")
+    product = _sku_by_code(client, "TEC-EAR-001", headers)
     before = product["current_stock"]
     response = client.post(
         "/inventory/orders/outbound",
@@ -182,12 +185,12 @@ def test_outbound_order_cannot_reduce_stock_below_zero(client, auth_headers):
         f"Insufficient stock for SKU '{product['sku']}'. Available: {before}, "
         f"requested: {before + 1}."
     )
-    assert _sku_by_code(client, "TEC-EAR-001")["current_stock"] == before
+    assert _sku_by_code(client, "TEC-EAR-001", headers)["current_stock"] == before
 
 
 def test_dispatch_requires_tracking_number(client, auth_headers):
     headers, _account = auth_headers
-    product = _sku_by_code(client, "TEC-EAR-001")
+    product = _sku_by_code(client, "TEC-EAR-001", headers)
     response = client.post(
         "/inventory/orders/outbound",
         headers=headers,
@@ -204,7 +207,7 @@ def test_dispatch_requires_tracking_number(client, auth_headers):
 
 def test_loss_requires_null_tracking_number(client, auth_headers):
     headers, _account = auth_headers
-    product = _sku_by_code(client, "TEC-EAR-001")
+    product = _sku_by_code(client, "TEC-EAR-001", headers)
     response = client.post(
         "/inventory/orders/outbound",
         headers=headers,
@@ -222,7 +225,7 @@ def test_loss_requires_null_tracking_number(client, auth_headers):
 
 def test_valid_loss_decreases_stock_without_tracking_number(client, auth_headers):
     headers, _account = auth_headers
-    product = _sku_by_code(client, "CLT-SNK-W-42-Z")
+    product = _sku_by_code(client, "CLT-SNK-W-42-Z", headers)
     response = client.post(
         "/inventory/orders/outbound",
         headers=headers,
@@ -237,7 +240,7 @@ def test_valid_loss_decreases_stock_without_tracking_number(client, auth_headers
 
     assert response.status_code == 201
     assert response.json()["tracking_number"] is None
-    assert _sku_by_code(client, "CLT-SNK-W-42-Z")["current_stock"] == 2
+    assert _sku_by_code(client, "CLT-SNK-W-42-Z", headers)["current_stock"] == 2
 
 
 def test_movement_foreign_keys_are_enforced_by_database(client):
@@ -267,7 +270,7 @@ def test_movement_foreign_keys_are_enforced_by_database(client):
 
 def test_valid_outbound_and_orders_list_include_sku_details(client, auth_headers):
     headers, account = auth_headers
-    product = _sku_by_code(client, "TEC-EAR-001")
+    product = _sku_by_code(client, "TEC-EAR-001", headers)
     response = client.post(
         "/inventory/orders/outbound",
         headers=headers,
@@ -282,9 +285,9 @@ def test_valid_outbound_and_orders_list_include_sku_details(client, auth_headers
 
     assert response.status_code == 201
     assert "user_uuid" not in response.json()
-    assert _sku_by_code(client, "TEC-EAR-001")["current_stock"] == 10
+    assert _sku_by_code(client, "TEC-EAR-001", headers)["current_stock"] == 10
 
-    orders = client.get("/inventory/orders")
+    orders = client.get("/inventory/orders", headers=headers)
     assert orders.status_code == 200
     created = next(
         item for item in orders.json() if item.get("tracking_number") == "TRACK-VALID-1001"
@@ -293,3 +296,23 @@ def test_valid_outbound_and_orders_list_include_sku_details(client, auth_headers
     assert created["sku"]["sku"] == "TEC-EAR-001"
     assert created["warehouse"] == "LA"
     assert "user_uuid" not in created
+
+def test_initialization_adds_minimum_stock_to_pre_milestone_5_2_tables():
+    """Older databases (e.g. an existing Supabase project) lack minimum_stock; startup adds it without data loss."""
+    from sqlalchemy import inspect, text
+
+    engine = inventory_database.engine
+    with engine.begin() as connection:
+        connection.execute(text(
+            "CREATE TABLE inventory_skus (id INTEGER PRIMARY KEY, name VARCHAR, sku VARCHAR, "
+            "client_name VARCHAR, category VARCHAR, warehouse VARCHAR)"
+        ))
+        connection.execute(text(
+            "INSERT INTO inventory_skus VALUES (1, 'Legacy', 'LEG-1', 'PureStep Footwear', 'fashion', 'LA')"
+        ))
+
+    inventory_database._add_missing_inventory_columns()
+
+    assert "minimum_stock" in {c["name"] for c in inspect(engine).get_columns("inventory_skus")}
+    with engine.connect() as connection:
+        assert connection.execute(text("SELECT minimum_stock FROM inventory_skus WHERE id = 1")).scalar() == 0

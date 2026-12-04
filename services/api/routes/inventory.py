@@ -101,7 +101,10 @@ def _ensure_sku_warehouse(sku: SKU, warehouse: str) -> None:
 
 
 @router.get("/products", response_model=list[SKUResponse])
-def get_products(session: Session = Depends(get_inventory_session)):
+def get_products(
+    session: Session = Depends(get_inventory_session),
+    current_user: User = Depends(get_current_user),
+):
     return cached_json(
         catalog_cache,
         session.get_bind(),
@@ -138,6 +141,7 @@ def post_product(
 def get_product(
     sku_id: int,
     session: Session = Depends(get_inventory_session),
+    current_user: User = Depends(get_current_user),
 ) -> SKUResponse:
     sku = session.get(SKU, sku_id)
     if sku is None:
@@ -215,6 +219,7 @@ def post_outbound_order(
 @router.get("/orders", response_model=list[StockOrderResponse])
 def get_orders(
     session: Session = Depends(get_inventory_session),
+    current_user: User = Depends(get_current_user),
 ) -> list[StockOrderResponse]:
     inbound_rows = session.exec(
         select(StockEntry, SKU).join(SKU, StockEntry.sku_id == SKU.id)
@@ -234,7 +239,7 @@ def get_orders(
                 reference=entry.reference,
                 warehouse=entry.warehouse,
                 created_at=entry.created_at,
-                sku=SKUReferenceResponse.from_orm(sku),
+                sku=SKUReferenceResponse.model_validate(sku, from_attributes=True),
             )
         )
     for stock_exit, sku in outbound_rows:
@@ -248,7 +253,7 @@ def get_orders(
                 tracking_number=stock_exit.tracking_number,
                 warehouse=stock_exit.warehouse,
                 created_at=stock_exit.created_at,
-                sku=SKUReferenceResponse.from_orm(sku),
+                sku=SKUReferenceResponse.model_validate(sku, from_attributes=True),
             )
         )
 
@@ -263,6 +268,7 @@ def get_orders(
 def report_discrepancy(
     payload: DiscrepancyReport,
     session: Session = Depends(get_inventory_session),
+    current_user: User = Depends(get_current_user),
 ) -> dict[str, object]:
     """Record a physical-count discrepancy and emit an inventory_discrepancy_detected event."""
     sku = session.get(SKU, payload.sku_id)
