@@ -20,7 +20,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
 from services.agent import (
@@ -32,10 +32,12 @@ from services.agent.guardrails import get_summary, reset_events
 from services.agent.memory import MemoryStore
 from services.agent.memory_proposal import handle_user_response
 from services.agent.session import get_session
+from services.api.auth import get_current_user
+from services.api.models import User
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/agent", tags=["agent"])
+router = APIRouter(prefix="/agent", tags=["agent"], dependencies=[Depends(get_current_user)])
 
 
 class AgentQueryRequest(BaseModel):

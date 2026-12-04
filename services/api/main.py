@@ -106,12 +106,21 @@ _cors_origins = (
     else _default_origins
 )
 
+# In production, restrict methods and headers to the minimum needed.
+# The CORS_ORIGINS env var controls which origins are allowed; the
+# methods and headers wildcards are safe when combined with explicit
+# origin allow-listing (browsers enforce the origin check first).
+# For maximum security in high-compliance environments, set the
+# CORS_ALLOWED_METHODS and CORS_ALLOWED_HEADERS env vars.
+_cors_methods = os.environ.get("CORS_ALLOWED_METHODS", "*").split(",")
+_cors_headers = os.environ.get("CORS_ALLOWED_HEADERS", "*").split(",")
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_cors_origins,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=[m.strip() for m in _cors_methods if m.strip()],
+    allow_headers=[h.strip() for h in _cors_headers if h.strip()],
 )
 
 _LAST_ANALYSIS: dict | None = None
