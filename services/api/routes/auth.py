@@ -23,6 +23,7 @@ from services.api.models import (
     Token,
     User,
 )
+from services.api.rate_limiter import rate_limit
 from services.api.response_schemas import CurrentUserResponse, MessageResponse
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -38,7 +39,10 @@ def _deliver_reset_email(recipient: str, reset_url: str) -> None:
 
 
 @router.post("/login", response_model=Token)
-async def login(form_data: OAuth2PasswordRequestForm = Depends()) -> Token:
+async def login(
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    _rate_limited: None = Depends(rate_limit(route="/auth/login")),
+) -> Token:
     return await login_user(form_data)
 
 

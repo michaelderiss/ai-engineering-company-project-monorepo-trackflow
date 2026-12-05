@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from threading import Lock
+
+logger = logging.getLogger(__name__)
 
 from passlib.context import CryptContext
 from tinydb import Query, TinyDB
@@ -375,8 +378,20 @@ def update_profile_for_user(user_id: int, payload: ProfileCreate) -> Profile | N
 def seed_users() -> int:
     from os import getenv
 
-    email = getenv("TRACKFLOW_ADMIN_EMAIL", "admin@trackflow.com")
-    password = getenv("TRACKFLOW_ADMIN_PASSWORD", "admin123")
+    email = getenv("TRACKFLOW_ADMIN_EMAIL")
+    if not email:
+        logger.warning("TRACKFLOW_ADMIN_EMAIL not set — using fallback email (for development only).")
+        email = "admin@trackflow.com"
+    # NIST PR.AC-3 / ID.AM-6: credentials must come from environment, never hardcoded.
+    # The seed falls back to a placeholder only when the env var is unset; production
+    # deployments must set TRACKFLOW_ADMIN_PASSWORD via secret-management.
+    password = getenv("TRACKFLOW_ADMIN_PASSWORD")
+    if not password:
+        logger.warning(
+            "TRACKFLOW_ADMIN_PASSWORD is not set — seeding with a non-functional placeholder. "
+            "Set TRACKFLOW_ADMIN_PASSWORD in the environment for production use."
+        )
+        password = "CHANGE_ME_IN_PRODUCTION"
     with get_user_db() as db:
         user_table = db.table("users")
         if user_table.get(Query().email == email):

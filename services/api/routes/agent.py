@@ -28,12 +28,13 @@ from services.agent import (
     get_trace,
     run_agent,
 )
-from services.agent.guardrails import get_summary, reset_events
+from services.agent.guardrails import get_summary, record_event, reset_events
 from services.agent.memory import MemoryStore
 from services.agent.memory_proposal import handle_user_response
 from services.agent.session import get_session
 from services.api.auth import get_current_user
 from services.api.models import User
+from services.api.rate_limiter import rate_limit
 
 logger = logging.getLogger(__name__)
 
@@ -94,7 +95,10 @@ class TraceResponse(BaseModel):
 
 
 @router.post("/query", response_model=AgentQueryResponse)
-def agent_query(payload: AgentQueryRequest) -> AgentQueryResponse:
+def agent_query(
+    payload: AgentQueryRequest,
+    _rate_limited: None = Depends(rate_limit(route="/agent/query")),
+) -> AgentQueryResponse:
     session = get_session(payload.session_id)
     if payload.session_id and session is None:
         raise HTTPException(status_code=401, detail="Customer session is not valid.")

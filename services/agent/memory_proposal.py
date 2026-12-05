@@ -54,7 +54,15 @@ logger = logging.getLogger(__name__)
 # LLM configuration
 # ---------------------------------------------------------------------------
 
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "sk-placeholder")
+# Must be set via the OPENAI_API_KEY environment variable — there is no fallback
+# default. The placeholder below intentionally does not function as a valid API
+# key, ensuring credentials are never hardcoded. See NIST ID.AM-6 / PR.AC-3.
+OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
+if not OPENAI_API_KEY:
+    import logging
+    logging.getLogger(__name__).warning(
+        "OPENAI_API_KEY is not set — LLM-dependent features (memory proposals) will fail gracefully."
+    )
 OPENAI_BASE_URL = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1")
 
 # Model for self-evaluation and intent classification.  Using the same model

@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field
 from data.pipelines.rag import query as rag_query
 from services.api.auth import get_current_user
 from services.api.models import User
+from services.api.rate_limiter import rate_limit
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ class QueryResponse(BaseModel):
 def knowledge_query(
     payload: QueryRequest,
     current_user: User = Depends(get_current_user),
+    _rate_limited: None = Depends(rate_limit(route="/knowledge/query")),
 ) -> QueryResponse:
     """Answer a natural-language question using the TrackFlow knowledge base.
 
